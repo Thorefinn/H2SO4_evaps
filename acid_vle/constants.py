@@ -1,0 +1,91 @@
+import numpy as np
+
+# initial condition
+
+R = 8.314462618  # J/(mol·K)
+
+conc_h2so4_final = 86 # wt%
+
+# properties 'H2O':'m','H2SO4':'m','H3O+':'c','HSO4-':'a','SO4--':'a','H5O2+':'c','SO3':'m','H2S2O7':'m'
+mol_weight_h2so4 = 98.079 / 1000 # kg/ mol
+mol_weight_h2o = 18.0153 / 1000 # kg /mol
+mol_weight_air =  28.96 / 1000 # kg/ mol
+mol_weight_H3O = 19.018 / 1000
+mol_weight_HSO4 = 	97.071 / 1000 # kg/ mol
+mol_weight_SO4 =	96.063 / 1000 # kg/ mol
+mol_weight_H5O2 =	37.038 / 1000 # kg/ mol
+mol_weight_SO3	=	80.066 / 1000 # kg/ mol
+mol_weight_H2S2O7 =	178.142 / 1000 # kg/ mol
+mol_H2SO4 = 17.9/ 1000 # mol
+
+
+# Critical property data for H2SO4, SO3, H2O
+comp_data = {
+    "H2SO4": {
+        "Tc": 925,           # K
+        "Pc": 64.4e5,        # Pa 
+        "omega": 0.494
+    },
+    # "SO3": {
+    #     "Tc": 490,           # K
+    #     "Pc": 82.0e5,        # Pa 
+    #     "omega": 0.422
+    # },
+    "H2O": {
+        "Tc": 647.13,         # K
+        "Pc": 220.55e5,      # Pa 
+        "omega": 0.344
+    }
+}
+
+# Define the components and their order for array indexing
+# components = ["H2SO4", "SO3", "H2O"]
+components = ["H2SO4", "H2O"]
+num_components = len(components)
+
+species = ['H2O','H2SO4','H3O+','HSO4-','SO4--','H5O2+','SO3','H2S2O7']
+
+# Reaction equilibrium constant parameters
+A = np.array([-3.898, -5.393, -1.741, -12.29, -6.307])
+B = np.array([3475.0, 1733.1, 853.72, 14245.7, 3122.1])
+
+
+Tc = [925.00, 647.13]       # K
+Pc = [64.00e5, 220.55e5]    # Pa
+omega = [0.494, 0.345]      # -
+
+# 4. Binary Interaction (Symmetric)
+kij = np.zeros((2,2))
+kij[0,1] = 0.0188  # H2SO4-H2O
+kij[1,0] = 0.0188  # H2O-H2SO4
+
+#####################################################################################
+
+
+
+
+# Physical geometry
+Length_plate = 0.06 # 6 cm 
+
+diameter = np.sqrt(( Length_plate**2 ) / np.pi)
+area = np.pi * diameter**2
+
+
+T_air  = 273 + 25 # air temperature is 25 deg C. Heat balance not considered. 
+T = 473 # K
+P = 1.01325*100000 # Pa
+
+# mol of water calc 
+mol_H2SO4 = 17.9/ 1000 # mol
+mass_frac_H2SO4 = 0.86 # mol
+mol_H2O  = ((mol_H2SO4 * mol_weight_h2so4) - (mass_frac_H2SO4 * mol_H2SO4 *mol_weight_h2so4)) /  (mass_frac_H2SO4 * mol_weight_h2o)
+
+
+
+# Initialization (This part is the numerical guess)
+V_liq_guess = 1.008 / 1000000 # m3 (1.008 ml)
+initial_moles = np.array([mol_H2SO4, mol_H2O])
+mass_percentage_H2SO4 = mass_frac_H2SO4 * 100
+
+
+

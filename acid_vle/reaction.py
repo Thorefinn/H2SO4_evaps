@@ -1,0 +1,290 @@
+import numpy as np
+import scipy.optimize as least_squares
+from scipy.optimize import root
+
+# This function calculates the equilibrium constant for the reaction given the temperature 
+# and the parameters A and B. The suppression_factor is applied to the first reaction to account 
+# for any suppression effects that may be present.
+def rxn_equi(A, B,T, suppression_factor=0.226): #0.2560 
+    '''
+    Calculate the reaction rate given the temperature.'
+    Arg:
+       A, B, T
+    Return: array
+    '''
+
+    K_vals = np.exp(A + (B / T))
+    
+    
+    K_vals[0] *= suppression_factor
+   #  K_vals[1] *= 0.1
+
+    return K_vals
+
+
+#######################################################################################################################
+# Actually used in the main code
+# ## Full equilibrium solver with all species as unknowns with log-linear equations
+def calculate_sulfuric_equilibrium(K_vals, n_H2SO4_init, n_H2O_init):
+    """
+    Calculates the equilibrium mole fractions of all species given initial 
+    amounts of H2SO4 and H2O.
+
+    Args:
+        K_vals (array): The calculated equilibrium constants [K1, K2, K3, K4, K5].
+        n_H2SO4_init (float): Initial moles (or concentration) of H2SO4.
+        n_H2O_init (float): Initial moles (or concentration) of H2O.
+
+    Returns:
+        dict: A dictionary containing the equilibrium mole fractions of:
+              ['H2SO4', 'HSO4-', 'SO4--', 'H3O+', 'H5O2+', 'SO3', 'H2S2O7', 'H2O']
+    """
+
+    # 1. Determine Total Elemental Budgets (Mass Balance Targets)
+    # ---------------------------------------------------------
+    # Sulfuric acid (H2SO4) contributes 1 Sulfur and 2 Hydrogens
+    # Water (H2O) contributes 0 Sulfur and 2 Hydrogens
+    
+    target_S = n_H2SO4_init
+    target_H = (2 * n_H2SO4_init) + (2 * n_H2O_init)
+    
+    # Handle edge case: If no sulfur is present, return pure water (or empty)
+    if target_S <= 1e-20:
+        return {k: (1.0 if k == 'H2O' else 0.0) for k in 
+                ['H2SO4', 'HSO4-', 'SO4--', 'H3O+', 'H5O2+', 'SO3', 'H2S2O7', 'H2O']}
+
+    # 2. Define the System of Equations
+    # ---------------------------------------------------------
+    def residuals(log_n):
+        # Convert log moles back to moles for linear summation
+        n = np.exp(log_n)
+        
+        # Calculate current Mole Fractions (x)
+        # We need x for the K equations (Law of Mass Action)
+        n_total = np.sum(n)
+        x = n / n_total 
+        
+        # Map indices for clarity:
+        # 0:H2O, 1:H2SO4, 2:H3O+, 3:HSO4-, 4:SO4--, 5:H5O2+, 6:SO3, 7:H2S2O7
+        x_h2o, x_h2so4, x_h3o, x_hso4, x_so4, x_h5o2, x_so3, x_h2s2o7 = x
+
+        # --- Equilibrium Laws (Log-Linear Form) ---
+        # R1: H2SO4 + H2O <-> HSO4- + H3O+
+        eq1 = np.log(x_hso4) + np.log(x_h3o) - np.log(x_h2so4) - np.log(x_h2o) - np.log(K_vals[0])
+        
+        # R2: HSO4- + H2O <-> SO4-- + H3O+
+        eq2 = np.log(x_so4) + np.log(x_h3o) - np.log(x_hso4) - np.log(x_h2o) - np.log(K_vals[1])
+        
+        # R3: H3O+ + H2O <-> H5O2+
+        eq3 = np.log(x_h5o2) - np.log(x_h3o) - np.log(x_h2o) - np.log(K_vals[2])
+        
+        # R4: SO3 + H2O <-> H2SO4
+        eq4 = np.log(x_h2so4) - np.log(x_so3) - np.log(x_h2o) - np.log(K_vals[3])
+        
+        # R5: SO3 + H2SO4 <-> H2S2O7
+        eq5 = np.log(x_h2s2o7) - np.log(x_so3) - np.log(x_h2so4) - np.log(K_vals[4])
+        
+        # --- Conservation Laws (Linear Form) ---
+        
+        # Sulfur Balance (Total S in all species must equal input S)
+        # S species indices: 1(H2SO4), 3(HSO4-), 4(SO4--), 6(SO3), 7(H2S2O7-has 2 S)
+        calc_S = n[1] + n[3] + n[4] + n[6] + 2*n[7]
+        eq_S = calc_S - target_S
+        
+        # Hydrogen Balance (Total H in all species must equal input H)
+        # H species: 0(H2O-2), 1(H2SO4-2), 2(H3O+-3), 3(HSO4--1), 5(H5O2+-5), 7(H2S2O7-2)
+        calc_H = 2*n[0] + 2*n[1] + 3*n[2] + n[3] + 5*n[5] + 2*n[7]
+        eq_H = calc_H - target_H
+        
+        # Charge Balance (Sum of positives must equal sum of negatives)
+        # Pos: H3O+(2), H5O2+(5) | Neg: HSO4-(3), SO4--(4, charge -2)
+        calc_charge = (n[2] + n[5]) - (n[3] + 2*n[4])
+        eq_C = calc_charge
+        
+        return [eq1, eq2, eq3, eq4, eq5, eq_S, eq_H, eq_C]
+
+    # 3. Solve
+    # ---------------------------------------------------------
+    # Initial guess in log-space (log(1e-5) approx -11.5). 
+    # Using a small uniform guess helps convergence from arbitrary start points.
+    initial_guess = np.full(8, -5.0) 
+    
+    sol = root(residuals, initial_guess, method='lm') # lm
+
+    # 4. Format Output
+    # ---------------------------------------------------------
+    if sol.success:
+        n_final = np.exp(sol.x)
+        # Normalize to get mole fractions
+        x_final = n_final / np.sum(n_final)
+        
+        # Map back to names as requested
+        species_out = {
+            'H2O': x_final[0],
+            'H2SO4': x_final[1],
+            'H3O+': x_final[2],
+            'HSO4-': x_final[3],
+            'SO4--': x_final[4],
+            'H5O2+': x_final[5],
+            'SO3': x_final[6],
+            'H2S2O7': x_final[7]
+        }
+        return species_out
+    else:
+        # Fallback for solver failure (rare with LM method)
+        return None
+    
+
+
+#####################################################################################
+### Alternative version with γ_H2O dependency retained
+def acid_equilibrium_reduced(K_array, c_H2SO4_init, c_H2O_init,
+                             x0_override=None, tol=1e-12, max_nfev=10000):
+    """
+    Solve equilibrium by reducing unknowns via algebraic relations.
+
+    Inputs
+    ------
+    K_array : array-like of length 5
+        [K1, K2, K3, K4, K5] (use consistent concentration units, e.g. mol/L)
+    c_H2SO4_init : float
+        Initial molar concentration of H2SO4 (mol/m3)  -- this supplies total S atoms
+    c_H2O_init : float
+        Initial molar concentration of H2O (mol/m3)
+    Returns
+    -------
+    dict : species concentrations at equilibrium (mol/m3)
+        keys: 'H2SO4','HSO4-','SO4--','H3O+','H5O2+','SO3','H2S2O7','H2O'
+    """
+    K1, K2, K3, K4, K5 = K_array
+    
+    # 1. Handle Trivial Case (Pure Water or negligible Acid)
+    # This prevents solver instability when H2SO4 is effectively 0.
+    if c_H2SO4_init < 1e-6:
+        return {
+            'H2SO4': 0.0,
+            'HSO4-': 0.0,
+            'SO4--': 0.0,
+            'H3O+': 1.0e-7, # Trace / Neutral pH approximation
+            'H5O2+': 0.0,
+            'SO3': 0.0,
+            'H2S2O7': 0.0,
+            'H2O': c_H2O_init
+        }
+
+    # small floor to avoid div-by-zero
+    # Lowered to 1e-60 to allow for strong dissociation of H2SO4
+    tiny = 1e-60
+
+    # Reasonable initial guesses (you can override via x0_override)
+    H2SO4_0 = max(c_H2SO4_init * 0.1, 1e-20) # Assume mostly dissociated
+    H3O_0   = max(min(c_H2SO4_init * 1.0 + 1e-20, 1e3), 1e-20)
+    H2O_0   = max(c_H2O_init, 1e-20)
+
+    if x0_override is not None:
+        x0 = np.array(x0_override, dtype=float)
+    else:
+        x0 = np.array([H2SO4_0, H3O_0, H2O_0], dtype=float)
+
+    # bounds: Relaxed lower bound to 1e-50 to allow H2SO4 to "disappear"
+    lower = np.array([1e-50, 1e-50, 1e-50], dtype=float)
+    upper = np.array([1e19, 1e19, 1e19], dtype=float)
+
+    # def derived_species(H2SO4, H3O, H2O):
+    #     # avoid division by zero by clamping denominators
+    #     denom_H3O = max(H3O, tiny)
+    #     denom_H2O = max(H2O, tiny)
+
+    #     HSO4 = K1 * H2SO4 * denom_H2O / denom_H3O
+    #     SO4  = K2 * HSO4 * denom_H2O / denom_H3O
+    #     H5O2 = K3 * H3O * denom_H2O
+    #     SO3  = H2SO4 / (K4 * denom_H2O) if K4 != 0 else 0.0
+    #     H2S2O7 = K5 * SO3 * H2SO4 if (K5 != 0 and SO3>0) else 0.0
+
+    #     return HSO4, SO4, H5O2, SO3, H2S2O7
+
+    def derived_species(H2SO4, H3O, H2O, gamma_H2O=1.0):
+        """
+        gamma_H2O: water activity coefficient from eNRTL
+        a_H2O = gamma_H2O * x_H2O
+        """
+        denom_H3O = max(H3O, tiny)
+        denom_H2O = max(H2O, tiny)
+
+        HSO4 = K1 * H2SO4 * denom_H2O / denom_H3O
+        SO4  = K2 * HSO4 * denom_H2O / denom_H3O
+        
+        # Calculate water activity using eNRTL activity coefficient
+        total_moles = H2SO4 + HSO4 + SO4 + H3O + H2O + 1e-30
+        x_H2O = H2O / total_moles
+        a_H2O = gamma_H2O * x_H2O  # True thermodynamic activity
+        
+        # Use activity for H5O2+ formation
+        H5O2 = K3 * H3O * a_H2O
+        
+        SO3  = H2SO4 / (K4 * denom_H2O) if K4 != 0 else 0.0
+        H2S2O7 = K5 * SO3 * H2SO4 if (K5 != 0 and SO3>0) else 0.0
+
+        return HSO4, SO4, H5O2, SO3, H2S2O7
+
+    # Residuals: (1) sulfur balance, (2) charge balance, (3) hydrogen atom balance
+    def residuals(vars):
+        H2SO4, H3O, H2O = vars
+        HSO4, SO4, H5O2, SO3, H2S2O7 = derived_species(H2SO4, H3O, H2O)
+
+        # 1) Sulfur atoms: initial S (from initial H2SO4 moles) must equal sum of S atoms
+        # Each H2S2O7 contains 2 S atoms.
+        r_S = (H2SO4 + HSO4 + SO4 + SO3 + 2.0 * H2S2O7) - c_H2SO4_init
+
+        # 2) Charge balance: positive charges == negative charges
+        r_charge = (H3O + H5O2) - (HSO4 + 2.0 * SO4)
+
+        # 3) Hydrogen atom balance (exact counting of H atoms)
+        H_init_atoms = 2.0 * c_H2SO4_init + 2.0 * c_H2O_init
+        H_eq_atoms = (2.0 * H2SO4               # H2SO4 has 2 H
+                      + 1.0 * HSO4               # HSO4 has 1 H
+                      + 0.0 * SO4                # SO4 has 0 H
+                      + 3.0 * H3O               # H3O+ has 3 H
+                      + 5.0 * H5O2              # H5O2+ has 5 H
+                      + 0.0 * SO3               # SO3 has 0 H
+                      + 2.0 * H2S2O7            # H2S2O7 has 2 H
+                      + 2.0 * H2O)              # free water
+        r_H = H_eq_atoms - H_init_atoms
+
+        # return vector of residuals
+        return np.array([r_S, r_charge, r_H], dtype=float)
+
+    # attempt solve
+    sol = least_squares(residuals, x0, bounds=(lower, upper),
+                        xtol=tol, ftol=tol, gtol=tol, max_nfev=max_nfev)
+
+    if not sol.success:
+        # Try a fallback: log-space initial guess (more robust for widely varying scales)
+        x0_log = np.log(np.maximum(x0, 1e-20))
+        def residuals_log(logvars):
+            vars = np.exp(logvars)
+            return residuals(vars)
+        sol2 = least_squares(residuals_log, np.log(np.maximum(x0,1e-20)),
+                             xtol=tol, ftol=tol, gtol=tol, max_nfev=max_nfev)
+        if not sol2.success:
+            # If failed, return x0 as "best effort" or raise error
+            raise RuntimeError(f"Equilibrium solver failed: {sol.message}")
+        H2SO4, H3O, H2O = np.exp(sol2.x)
+    else:
+        H2SO4, H3O, H2O = sol.x
+
+    # compute dependent species one last time
+    HSO4, SO4, H5O2, SO3, H2S2O7 = derived_species(H2SO4, H3O, H2O)
+
+    species = {
+        'H2SO4': H2SO4,
+        'HSO4-': HSO4,
+        'SO4--': SO4,
+        'H3O+': H3O,
+        'H5O2+': H5O2,
+        'SO3': SO3,
+        'H2S2O7': H2S2O7,
+        'H2O': H2O
+    }
+    return species
+
