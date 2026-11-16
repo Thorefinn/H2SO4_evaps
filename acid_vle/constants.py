@@ -30,27 +30,36 @@ mol_weight_h2f3  = 59.010 / 1000 # kg/mol (H2F3-)
 # Fuller-Schettler-Giddings diffusion volumes [cm^3/mol] for [Air, H2SO4, H2O]
 dif_vol = np.array([20.1, 51.96, 12.7])
 
-# Critical property data for H2SO4, SO3, H2O
+# Critical property and transport data for modular acid registry
 comp_data = {
     "H2SO4": {
-        "Tc": 925,           # K
-        "Pc": 64.4e5,        # Pa 
-        "omega": 0.494
+        "Tc": 925.0,          # K
+        "Pc": 64.4e5,         # Pa
+        "omega": 0.494,
+        "MW": 98.079,         # g/mol
+        "mol_weight": 98.079 / 1000.0,  # kg/mol
+        "dif_vol": 51.96      # cm^3/mol (Fuller-Schettler-Giddings)
     },
-    # "SO3": {
-    #     "Tc": 490,           # K
-    #     "Pc": 82.0e5,        # Pa 
-    #     "omega": 0.422
-    # },
     "H2O": {
         "Tc": 647.13,         # K
-        "Pc": 220.55e5,      # Pa 
-        "omega": 0.344
+        "Pc": 220.55e5,       # Pa
+        "omega": 0.344,
+        "MW": 18.0153,        # g/mol
+        "mol_weight": 18.0153 / 1000.0, # kg/mol
+        "dif_vol": 12.7       # cm^3/mol
     },
     "HF": {
         "Tc": 461.15,         # K
-        "Pc": 64.85e5,      # Pa 
-        "omega": 0.383
+        "Pc": 64.85e5,        # Pa
+        "omega": 0.383,
+        "MW": 20.006,         # g/mol
+        "mol_weight": 20.006 / 1000.0,  # kg/mol
+        "dif_vol": 14.3       # cm^3/mol
+    },
+    "Air": {
+        "MW": 28.96,          # g/mol
+        "mol_weight": 28.96 / 1000.0,   # kg/mol
+        "dif_vol": 20.1       # cm^3/mol
     }
 }
 

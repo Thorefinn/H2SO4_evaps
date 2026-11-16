@@ -2,7 +2,7 @@ import os
 import sys
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib import cm
+from matplotlib.colors import LogNorm
 
 # Ensure parent package directory (acid_vle) is on sys.path
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -58,13 +58,13 @@ def validate_thickness_effect():
 
 
 # ==============================================================================
-# 2. Multi-Temperature Evaporation Time Evolution, 3D Surface & Temp-Time Map
-#    (From h2so4_vle.ipynb Cells 98, 100, 103, 104, 105)
+# 2. Multi-Temperature Evaporation Time Evolution & Unified 4-Panel Heatmap Dashboard
+#    (Liquid wt%, Exhaust Air wt%, Liquid Ionic Conductivity, and Trajectories)
 # ==============================================================================
 def validate_multi_temperature_evaporation():
-    print("\n--- [2/3] Running Multi-Temperature Evaporation Time Evolution (80 -> 96 wt%) ---")
-    T_system_list = np.linspace(413.15, 523.15, 7)
-    dt = 2.0
+    print("\n--- [2/3] Running Multi-Temperature Evaporation & Unified Heatmap Dashboard (80 -> 96 wt%) ---")
+    T_system_list = np.linspace(413.15, 513.15, 9)  # 140°C to 240°C
+    dt = 0.5
     results = []
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5.5))
@@ -72,7 +72,7 @@ def validate_multi_temperature_evaporation():
     norm = plt.Normalize(min(T_system_list), max(T_system_list))
 
     for T_sys in T_system_list:
-        x_h2o, x_acid, t_final, wt_plot = linking_scale(
+        x_h2o, x_acid, t_final, wt_plot, diag = linking_scale(
             mass_percentage_H2SO4=80.0,
             T_system=T_sys,
             P_system=101325.0,
@@ -82,9 +82,10 @@ def validate_multi_temperature_evaporation():
             rpm=10.0,
             model="H2SO4",
             solver_method="BDF",
+            return_diagnostics=True,
         )
-        results.append((x_h2o, x_acid, t_final, wt_plot))
-        t_axis = np.linspace(0.0, t_final, len(x_h2o))
+        results.append((x_h2o, x_acid, t_final, wt_plot, diag))
+        t_axis = diag["time_s"]
         col = cmap(norm(T_sys))
         ax1.plot(t_axis, x_h2o, color=col, lw=2, label=f"T={T_sys:.0f} K")
         ax2.plot(t_axis, wt_plot, color=col, lw=2, label=f"T={T_sys:.0f} K")
@@ -93,11 +94,13 @@ def validate_multi_temperature_evaporation():
     sm.set_array([])
     fig.colorbar(sm, ax=ax2, label="Temperature (K)")
 
+    ax1.set_xlim(0, 250)
     ax1.set_xlabel("Time (s)", fontsize=12)
     ax1.set_ylabel("Liquid Mole Fraction H₂O", fontsize=12)
     ax1.set_title("Time Evolution of Liquid H₂O Mole Fraction", fontsize=13)
     ax1.grid(True, linestyle="--", alpha=0.6)
 
+    ax2.set_xlim(0, 250)
     ax2.set_xlabel("Time (s)", fontsize=12)
     ax2.set_ylabel("H₂SO₄ Concentration (wt%)", fontsize=12)
     ax2.set_title("Time Evolution of Acid Weight % (80 -> 96 wt%)", fontsize=13)
@@ -109,43 +112,127 @@ def validate_multi_temperature_evaporation():
     plt.close()
     print(f"  Saved: {out_evol}")
 
-    # Plot 2B: 3D Surface of (Time, Temperature, Mass % H2SO4) (Cells 103 & 104)
-    time_grid = np.linspace(0.0, max(res[2] for res in results), 100)
-    mass_grid = np.zeros((len(T_system_list), len(time_grid)))
+    # Build 2D Regular Grid over active evaporation window (0 to 250 s) for Heatmaps
+    t_window = min(max(res[2] for res in results), 250.0)
+    time_grid = np.linspace(0.0, t_window, 200)
+    n_T = len(T_system_list)
+    n_t = len(time_grid)
+
+    liq_wt_grid = np.zeros((n_T, n_t))
+    exhaust_wt_grid = np.zeros((n_T, n_t))
+    cond_grid = np.zeros((n_T, n_t))
+
     for i, res in enumerate(results):
-        _, _, total_time, wt_plot = res
-        t_local = np.linspace(0.0, total_time, len(wt_plot))
-        mass_grid[i, :] = np.interp(time_grid, t_local, wt_plot)
+        _, _, total_time, wt_plot, diag = res
+        t_local = diag["time_s"]
+        # After reaching 96 wt% at t = total_time, hold steady at final state for contour grid
+        liq_wt_grid[i, :] = np.interp(time_grid, t_local, diag["liquid_wt_pct"])
+        exhaust_wt_grid[i, :] = np.interp(time_grid, t_local, diag["exhaust_air_wt_pct"])
+        cond_grid[i, :] = np.interp(time_grid, t_local, diag["ionic_conductivity_S_m"])
 
-    T_mesh, Time_mesh = np.meshgrid(T_system_list, time_grid)
-    fig3d = plt.figure(figsize=(10, 7))
-    ax3d = fig3d.add_subplot(111, projection="3d")
-    surf = ax3d.plot_surface(Time_mesh, T_mesh, mass_grid.T, cmap=cm.viridis, edgecolor="none", alpha=0.9)
-    fig3d.colorbar(surf, ax=ax3d, shrink=0.6, label="Mass % H₂SO₄")
-    ax3d.set_xlabel("Time [s]")
-    ax3d.set_ylabel("Temperature [K]")
-    ax3d.set_zlabel("Mass % H₂SO₄")
-    ax3d.set_title("3D Evaporation Surface: Time vs. Temperature vs. wt% H₂SO₄")
+    Time_mesh, T_mesh_C = np.meshgrid(time_grid, T_system_list - 273.15)
+
+    # ==========================================================================
+    # UNIFIED 4-PANEL PARAMETRIC HEATMAP DASHBOARD (All in One Single Plot)
+    # ==========================================================================
+    fig_dash, axes = plt.subplots(2, 2, figsize=(16, 12))
+    ax_liq, ax_exh, ax_cond, ax_curves = axes.flatten()
+
+    # Panel 1: Liquid wt% H2SO4 Heatmap
+    cf1 = ax_liq.contourf(Time_mesh, T_mesh_C, liq_wt_grid, levels=25, cmap="viridis")
+    cs1 = ax_liq.contour(Time_mesh, T_mesh_C, liq_wt_grid, levels=[82, 86, 90, 94, 95.9], colors="white", linewidths=1.0, alpha=0.7)
+    ax_liq.clabel(cs1, inline=True, fontsize=8, fmt="%.1f wt%%")
+    cbar1 = fig_dash.colorbar(cf1, ax=ax_liq)
+    cbar1.set_label("Liquid H₂SO₄ (wt%)", fontsize=10)
+    ax_liq.set_xlabel("Time (s)", fontsize=11)
+    ax_liq.set_ylabel("Wafer Temperature (°C)", fontsize=11)
+    ax_liq.set_title("(a) Liquid Film H₂SO₄ Concentration (wt%) Heatmap", fontsize=12, fontweight="bold")
+    ax_liq.grid(True, linestyle="--", alpha=0.3)
+
+    # Panel 2: Exhaust Air / Vapor wt% H2SO4 Heatmap (Log Scale)
+    exh_safe = np.maximum(exhaust_wt_grid, 1e-6)
+    cf2 = ax_exh.pcolormesh(
+        Time_mesh,
+        T_mesh_C,
+        exh_safe,
+        shading="auto",
+        cmap="magma",
+        norm=LogNorm(vmin=np.min(exh_safe), vmax=np.max(exh_safe)),
+    )
+    cbar2 = fig_dash.colorbar(cf2, ax=ax_exh)
+    cbar2.set_label("Exhaust Gas H₂SO₄ (wt%)", fontsize=10)
+    ax_exh.set_xlabel("Time (s)", fontsize=11)
+    ax_exh.set_ylabel("Wafer Temperature (°C)", fontsize=11)
+    ax_exh.set_title("(b) Exhaust Gas H₂SO₄ Concentration (wt%) Heatmap", fontsize=12, fontweight="bold")
+    ax_exh.grid(True, linestyle="--", alpha=0.3)
+
+    # Panel 3: Liquid Electrical (Ionic) Conductivity Heatmap [S/m]
+    cf3 = ax_cond.contourf(Time_mesh, T_mesh_C, cond_grid, levels=25, cmap="plasma")
+    cs3 = ax_cond.contour(Time_mesh, T_mesh_C, cond_grid, levels=6, colors="white", linewidths=0.9, alpha=0.65)
+    ax_cond.clabel(cs3, inline=True, fontsize=8, fmt="%.1f S/m")
+    cbar3 = fig_dash.colorbar(cf3, ax=ax_cond)
+    cbar3.set_label("Liquid Ionic Conductivity κ (S/m)", fontsize=10)
+    ax_cond.set_xlabel("Time (s)", fontsize=11)
+    ax_cond.set_ylabel("Wafer Temperature (°C)", fontsize=11)
+    ax_cond.set_title("(c) Liquid Electrical Conductivity κ (S/m) Heatmap", fontsize=12, fontweight="bold")
+    ax_cond.grid(True, linestyle="--", alpha=0.3)
+
+    # Panel 4: Parametric Trajectories of Liquid wt% and Conductivity at Selected Temperatures
+    ax_curves_twin = ax_curves.twinx()
+    sel_indices = [0, len(T_system_list) // 2, len(T_system_list) - 1]
+    sel_colors = ["tab:blue", "tab:green", "tab:red"]
+    for s_idx, s_col in zip(sel_indices, sel_colors):
+        T_C_val = T_system_list[s_idx] - 273.15
+        diag_s = results[s_idx][4]
+        ax_curves.plot(
+            diag_s["time_s"],
+            diag_s["liquid_wt_pct"],
+            "-",
+            color=s_col,
+            lw=2.2,
+            label=f"wt% @ {T_C_val:.0f}°C",
+        )
+        ax_curves_twin.plot(
+            diag_s["time_s"],
+            diag_s["ionic_conductivity_S_m"],
+            "--",
+            color=s_col,
+            lw=1.8,
+            alpha=0.85,
+            label=f"κ @ {T_C_val:.0f}°C",
+        )
+
+    ax_curves.set_xlim(0, t_window)
+    ax_curves.set_xlabel("Time (s)", fontsize=11)
+    ax_curves.set_ylabel("Liquid H₂SO₄ (wt%) [Solid Lines]", fontsize=11)
+    ax_curves_twin.set_ylabel("Ionic Conductivity κ (S/m) [Dashed Lines]", fontsize=11)
+    ax_curves.set_title("(d) Coupled Concentration & Conductivity Evolution", fontsize=12, fontweight="bold")
+    lines1, labels1 = ax_curves.get_legend_handles_labels()
+    lines2, labels2 = ax_curves_twin.get_legend_handles_labels()
+    ax_curves.legend(lines1 + lines2, labels1 + labels2, loc="center right", fontsize=8.5, ncol=2)
+    ax_curves.grid(True, linestyle="--", alpha=0.4)
+
+    plt.suptitle(
+        "0D Isothermal Rotating Wafer Evaporation Study: Liquid wt%, Exhaust Gas wt%, and Ionic Conductivity",
+        fontsize=14,
+        fontweight="bold",
+        y=0.995,
+    )
     plt.tight_layout()
-    out_3d = os.path.join(MEDIA_DIR, "h2so4_evaporation_3d_surface.png")
-    plt.savefig(out_3d, dpi=300)
+    out_dash = os.path.join(MEDIA_DIR, "h2so4_parametric_dashboard_heatmaps.png")
+    plt.savefig(out_dash, dpi=300)
     plt.close()
-    print(f"  Saved: {out_3d}")
+    print(f"  Saved: {out_dash}")
 
-    # Plot 2C: 2D Scatter/Color Map of Evaporation Trajectories (Cell 105)
+    # Also save standalone 2D contour map (replacing old 3D projection plot)
     plt.figure(figsize=(10, 6))
-    for idx, T_sys in enumerate(T_system_list):
-        _, _, total_time, wt_plot = results[idx]
-        t_axis = np.linspace(0.0, total_time, len(wt_plot))
-        temp_axis = np.full_like(t_axis, T_sys)
-        sc = plt.scatter(t_axis, temp_axis, c=wt_plot, cmap="viridis", s=18, vmin=80.0, vmax=96.0)
-
-    cbar = plt.colorbar(sc)
-    cbar.set_label("Mass % H₂SO₄")
+    cf_map = plt.contourf(Time_mesh, T_mesh_C + 273.15, liq_wt_grid, levels=25, cmap="viridis")
+    cbar_m = plt.colorbar(cf_map)
+    cbar_m.set_label("Mass % H₂SO₄")
     plt.xlabel("Time [s]", fontsize=12)
     plt.ylabel("Temperature [K]", fontsize=12)
-    plt.title("Evaporation Trajectories of H₂O from H₂SO₄ Solution (80 -> 96 wt%)", fontsize=13)
-    plt.grid(True, linestyle="--", alpha=0.5)
+    plt.title("Evaporation Map: Time vs. Temperature vs. Liquid wt% H₂SO₄ (80 -> 96 wt%)", fontsize=13)
+    plt.grid(True, linestyle="--", alpha=0.4)
     plt.tight_layout()
     out_map = os.path.join(MEDIA_DIR, "h2so4_temp_time_evaporation_map.png")
     plt.savefig(out_map, dpi=300)
@@ -159,8 +246,8 @@ def validate_multi_temperature_evaporation():
 # ==============================================================================
 def validate_sensitivity_heatmap():
     print("\n--- [3/3] Running Process Time Sensitivity Map (RPM vs. Temperature) ---")
-    rpms = np.linspace(1.0, 200.0, 6)
-    temps = np.linspace(413.15, 533.15, 5)
+    rpms = np.linspace(10.0, 500.0, 6)
+    temps = np.linspace(413.15, 513.15, 5)
     results_grid = np.zeros((len(rpms), len(temps)))
 
     for i, r in enumerate(rpms):
@@ -182,8 +269,8 @@ def validate_sensitivity_heatmap():
     im = ax.imshow(results_grid, cmap="viridis_r", aspect="auto", origin="lower")
     ax.set_xticks(np.arange(len(temps)))
     ax.set_yticks(np.arange(len(rpms)))
-    ax.set_xticklabels([f"{t:.1f}" for t in temps])
-    ax.set_yticklabels([f"{r:.1f}" for r in rpms])
+    ax.set_xticklabels([f"{t:.1f} K\n({t - 273.15:.0f}°C)" for t in temps])
+    ax.set_yticklabels([f"{r:.0f}" for r in rpms])
 
     for i in range(len(rpms)):
         for j in range(len(temps)):
@@ -200,7 +287,7 @@ def validate_sensitivity_heatmap():
 
     cbar = plt.colorbar(im, ax=ax)
     cbar.set_label("Process Time (s)")
-    ax.set_xlabel("Temperature (K)", fontsize=12)
+    ax.set_xlabel("Temperature", fontsize=12)
     ax.set_ylabel("Rotational Speed (RPM)", fontsize=12)
     ax.set_title("Process Time (s) Sensitivity Map (80 -> 96 wt% H₂SO₄)", fontsize=13)
     plt.tight_layout()

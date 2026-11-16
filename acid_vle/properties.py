@@ -178,31 +178,182 @@ def get_surface_tension(T_K, wt_percent):
     
     return max(sigma, 0.01) # Safety floor
 
-def get_thermal_properties(T_K, wt_percent):
+def get_thermal_properties(T_K, wt_percent, model='H2SO4'):
     """
-    Returns Thermal Conductivity (k) and Heat Capacity (Cp)
-    needed for Lewis Number.
+    Returns Thermal Diffusivity (alpha) [m^2/s] needed for Lewis Number.
     """
-    x = wt_percent / 100.0
-    
-    # Heat Capacity (Cp) [J/kg.K]
-    # Water ~ 4180, H2SO4 ~ 1400. 
-    # Mixture follows roughly linear weight average.
-    Cp_mix = 4180 * (1-x) + 1380 * x
-    
-    # Thermal Conductivity (k) [W/m.K]
-    # Water ~ 0.6, H2SO4 ~ 0.35
-    k_mix = 0.6 * (1-x) + 0.35 * x
-    
-    # Density (rho) [kg/m3] - Reusing simplified fit
-    rho_mix = 1000 + 8.0 * wt_percent - 0.5 * (T_K - 298.15)
-    
-    # Thermal Diffusivity (alpha) = k / (rho * Cp) [m2/s]
-    alpha = k_mix / (rho_mix * Cp_mix)
-    
-    return alpha
+    k_mix = get_liquid_thermal_conductivity(T_K, wt_percent, model=model)
+    Cp_mix = get_liquid_cp(T_K, wt_percent, model=model)
+    rho_mix = (
+        calculate_hf_density(wt_percent, T_K)
+        if model == 'HF'
+        else calculate_h2so4_density(wt_percent, T_K)
+    )
+    return k_mix / (rho_mix * Cp_mix)
 
-# TODO: Implement get_viscosity() for Lewis Number calculation, as viscosity is needed for mass diffusivity estimation. 
+
+def get_liquid_thermal_conductivity(T_K, wt_percent, model='H2SO4'):
+    """
+    Calculates liquid thermal conductivity k_L [W/(m·K)] as a function of
+    temperature and acid weight percentage.
+    """
+    w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+    k_water = 0.606 + 0.0012 * (T_K - 298.15) - 5e-6 * ((T_K - 298.15) ** 2)
+    k_water = float(np.clip(k_water, 0.45, 0.69))
+
+    if model == 'HF':
+        k_acid = 0.25 - 0.0005 * (T_K - 298.15)
+    else:
+        k_acid = 0.335 + 0.00025 * (T_K - 298.15)
+
+    return float((1.0 - w) * k_water + w * k_acid - 0.08 * w * (1.0 - w))
+
+
+def get_liquid_cp(T_K, wt_percent, model='H2SO4'):
+    """
+    Calculates liquid specific heat capacity Cp_L [J/(kg·K)].
+    """
+    w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+    Cp_water = 4184.0
+    if model == 'HF':
+        Cp_acid = 2550.0 + 2.5 * (T_K - 298.15)
+    else:
+        Cp_acid = 1380.0 + 1.85 * (T_K - 298.15)
+
+    excess_cp = -650.0 * w * (1.0 - w)
+    return float(max((1.0 - w) * Cp_water + w * Cp_acid + excess_cp, 1000.0))
+
+
+def get_liquid_viscosity(T_K, wt_percent, model='H2SO4'):
+    """
+    Calculates dynamic viscosity mu_L [Pa·s] of aqueous acid solution.
+    For H2SO4, incorporates the Ota-San experimental 96 wt% temperature table
+    and concentration scaling from pure water to concentrated acid.
+    """
+    w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+    T_C = float(T_K - 273.15)
+
+    mu_water = 2.414e-5 * (10.0 ** (247.8 / max(T_K - 140.0, 50.0)))
+
+    if model == 'HF':
+        mu_acid = 2.4e-4 * np.exp(850.0 * ((1.0 / T_K) - (1.0 / 298.15)))
+        return float(np.exp((1.0 - w) * np.log(mu_water) + w * np.log(mu_acid)))
+
+    visc_96_mPas = np.array([
+        21.0778, 18.1321, 15.7089, 13.6921, 11.9966, 10.5587, 9.33036, 8.27412,
+        7.36079, 6.56716, 5.87455, 5.26781, 4.73448, 4.26426, 3.84854, 3.48009,
+        3.15278, 2.86141, 2.60153, 2.36931, 2.16144, 1.97508, 1.80773, 1.65724,
+        1.52171, 1.3995, 1.28914, 1.18936, 1.09904, 1.01717, 0.942882, 0.875391,
+        0.814006, 0.758111, 0.707161, 0.660668, 0.6182, 0.579373, 0.543845, 0.51132,
+        0.481544, 0.454323, 0.429565, 0.407491, 0.390266, 0.360563
+    ])
+    temp_grid_C = np.arange(25, 255, 5)
+    mu_96 = float(np.interp(T_C, temp_grid_C, visc_96_mPas)) * 1e-3  # Pa·s
+
+    w_norm = min(w / 0.96, 1.0)
+    shape_w = w_norm ** 1.65
+    mu_mix = np.exp((1.0 - shape_w) * np.log(mu_water) + shape_w * np.log(mu_96))
+    return float(max(mu_mix, 1e-4))
+
+
+def get_liquid_diffusivity(T_K, wt_percent, model='H2SO4'):
+    """
+    Calculates effective liquid-phase ambipolar/molecular diffusivity D_L [m^2/s]
+    using the Nernst-Haskell limiting ionic diffusivity and Stokes-Einstein viscosity scaling.
+    """
+    D_0_298 = 2.45e-9 if model == 'HF' else 2.02e-9
+    mu_water_298 = 8.90e-4  # Pa·s
+    mu_L = get_liquid_viscosity(T_K, wt_percent, model=model)
+
+    D_L = D_0_298 * (T_K / 298.15) * ((mu_water_298 / mu_L) ** 0.85)
+    return float(np.clip(D_L, 1e-11, 2e-8))
+
+
+def get_liquid_ionic_conductivity(T_K, wt_percent, x_speciation=None, density_kg_m3=None, model='H2SO4'):
+    """
+    Calculates electrical (ionic) conductivity kappa [S/m] of the liquid acid solution
+    from true ionic speciation and viscosity-corrected Nernst-Einstein ion mobilities
+    (calibrated to Darling 1964 experimental H2SO4 conductivity data).
+    """
+    if density_kg_m3 is None:
+        density_kg_m3 = (
+            calculate_hf_density(wt_percent, T_K)
+            if model == 'HF'
+            else calculate_h2so4_density(wt_percent, T_K)
+        )
+
+    mu_L = get_liquid_viscosity(T_K, wt_percent, model=model)
+    mu_ref = 8.90e-4  # Water at 298.15 K [Pa·s]
+
+    if x_speciation is not None:
+        x_spec = np.asarray(x_speciation, dtype=float)
+        x_spec = x_spec / max(np.sum(x_spec), 1e-30)
+        if model == 'H2SO4' and len(x_spec) >= 8:
+            M_vec = np.array([18.015, 98.079, 19.018, 97.071, 96.063, 37.038, 80.066, 178.142]) * 1e-3
+            avg_M = float(np.sum(x_spec * M_vec))
+            c_tot = density_kg_m3 / max(avg_M, 1e-6)  # total molarity [mol/m^3]
+
+            c_H3O = c_tot * x_spec[2]
+            c_HSO4 = c_tot * x_spec[3]
+            c_SO4 = c_tot * x_spec[4]
+            c_H5O2 = c_tot * x_spec[5]
+
+            # In concentrated H2SO4 (80-98 wt%), proton Grotthuss hopping requires free/hydrated
+            # water bridges and is attenuated by ion-ion relaxation (Darling 1964).
+            water_hop_factor = 0.06 + 0.94 * ((x_spec[0] + 0.35 * x_spec[5]) ** 0.65)
+            arrhenius_scale = ((mu_ref / mu_L) ** 0.78) * (1.0 + 0.016 * (T_K - 298.15))
+            mobility_scale = arrhenius_scale * water_hop_factor
+
+            lam_H3O = 0.03496 * mobility_scale
+            lam_H5O2 = 0.02500 * mobility_scale
+            lam_HSO4 = 0.00520 * mobility_scale
+            lam_SO4 = 0.01600 * mobility_scale
+
+            kappa = (
+                c_H3O * lam_H3O
+                + c_H5O2 * lam_H5O2
+                + c_HSO4 * lam_HSO4
+                + 4.0 * c_SO4 * (lam_SO4 / 2.0)
+            )
+            return float(max(kappa, 0.01))
+
+        elif model == 'HF' and len(x_spec) >= 6:
+            M_vec = np.array([18.015, 20.006, 1.008, 18.998, 39.004, 59.010]) * 1e-3
+            avg_M = float(np.sum(x_spec * M_vec))
+            c_tot = density_kg_m3 / max(avg_M, 1e-6)
+            mobility_scale = ((mu_ref / mu_L) ** 0.75) * (1.0 + 0.015 * (T_K - 298.15))
+            kappa = c_tot * (
+                x_spec[2] * 0.03496
+                + x_spec[3] * 0.00554
+                + x_spec[4] * 0.00750
+                + x_spec[5] * 0.00600
+            ) * mobility_scale
+            return float(max(kappa, 0.01))
+
+    w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+    kappa_298 = 380.0 * w * ((1.0 - 0.92 * w) ** 1.8) + 8.5 * (w ** 2) * (1.0 - w)
+    return float(max(kappa_298 * (1.0 + 0.018 * (T_K - 298.15)), 0.01))
+
+
+def get_gas_properties(T_K, P_Pa=101325.0):
+    """
+    Calculates gas-phase (air/vapor film) physical properties at temperature T_K and pressure P_Pa.
+    """
+    M_air = 0.02896  # kg/mol
+    rho_g = (P_Pa * M_air) / (R * T_K)
+    mu_g = 1.716e-5 * ((T_K / 273.15) ** 1.5) * ((273.15 + 110.4) / (T_K + 110.4))
+    nu_g = mu_g / max(rho_g, 1e-6)
+    Cp_g = 1006.0 + 0.05 * (T_K - 298.15)
+    k_g = 0.0241 * ((T_K / 273.15) ** 0.82)
+    Pr_g = (Cp_g * mu_g) / k_g
+    return {
+        "rho_g": float(rho_g),
+        "mu_g": float(mu_g),
+        "nu_g": float(nu_g),
+        "k_g": float(k_g),
+        "Cp_g": float(Cp_g),
+        "Pr_g": float(Pr_g),
+    } 
 
 
 ################################################################################

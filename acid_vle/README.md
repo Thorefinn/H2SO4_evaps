@@ -6,11 +6,17 @@ A thermodynamic and mass-transfer simulation package for concentrated aqueous ac
 
 ## 1. Summary of Recent AI Improvements (`argon` Branch)
 
-### 1.1 Implicit Stiff ODE Integration for Film Evaporation (`linking_scale.py`)
+### 1.1 Implicit Stiff ODE Integration & Two-Film Rotating-Wafer Evaporation (`linking_scale.py`, `mass_transfer.py`)
 * **Replaced Explicit Forward Euler with Implicit BDF / Radau IIA (`scipy.integrate.solve_ivp`)**:
   * Formulated the time-dependent liquid film evaporation as a stiff Initial Value Problem (IVP) tracking the extensive molar inventory vector $\mathbf{n}(t) = [n_{\text{acid}}(t), \, n_{\text{H}_2\text{O}}(t)]^\top$.
   * Eliminated the volume-reset bug where `h2so4_mole_fraction` was called inside the time loop and reset the film thickness to $0.25\text{ mm}$ at every step.
   * Added exact terminal event detection (`target_wt_event` and `zero_flux_event`) to stop integration precisely when the target acid concentration (`mass_frac_required`) or gas-liquid equilibrium is reached.
+* **Physically Rigorous Gas + Liquid (Two-Film) Mass Transfer for Rotating Wafers (`mass_transfer.py`, `properties.py`)**:
+  * Fixed the rotating-wafer mass transfer correlation (`mode="spinning_wafer"`), which previously used a stationary-disk correlation (`mode="lam disk"`) and passed liquid density ($\sim 1700\text{ kg/m}^3$) and a dummy viscosity ($1.0\text{ Pa}\cdot\text{s}$) instead of true gas-phase film density and viscosity (`get_gas_properties`).
+  * Coupled **gas-phase boundary-layer diffusion** (Sparrow & Gregg / Levich laminar spinning disk for $\text{Re}_r < 2.5\times 10^5$ and Kreith / Dorfman turbulent spinning disk for $\text{Re}_r \ge 2.5\times 10^5$) with **liquid-phase ionic & molecular diffusion** ($k_L$ from Nernst–Haskell + Stokes–Einstein diffusivity `get_liquid_diffusivity` and thin-film + Levich liquid boundary layer) via **Two-Film Theory** ($\frac{1}{K_{G,i}} = \frac{1}{k_{G,i}} + \frac{m_i}{k_{L,i}}$).
+  * Added true speciated **liquid electrical (ionic) conductivity** $\kappa(w, T)$ (`get_liquid_ionic_conductivity` in `properties.py`) using viscosity-corrected Nernst–Einstein ionic mobilities for $\text{H}_3\text{O}^+$, $\text{H}_5\text{O}_2^+$, $\text{HSO}_4^-$, and $\text{SO}_4^{2-}$ (or $\text{H}^+$, $\text{F}^-$, $\text{HF}_2^-$, $\text{H}_2\text{F}_3^-$ for $\text{HF}$).
+  * Refactored `comp_data` in `constants.py` into a modular acid registry (`MW`, `mol_weight`, `dif_vol`, `Tc`, `Pc`, `omega`) so new acids can be added without modifying solver logic.
+  * Removed broken 3D projection calls (`projection="3d"`) in `tests/test_linking_scale.py` and added a unified 4-panel 2D parametric heatmap dashboard (`media/h2so4_parametric_dashboard_heatmaps.png`) covering liquid acid $\text{wt\%}$, exhaust gas acid $\text{wt\%}$, and liquid ionic conductivity $\kappa$ ($\text{S/m}$) across $(\text{Time}, \text{Temperature})$.
 
 ### 1.2 Implicit Nonlinear Iso-Fugacity VLCE Flash Solver (`vle_solver.py`)
 * **Replaced Heuristic $K$-Value Relaxation with Implicit Root Finding (`scipy.optimize.root`)**:
@@ -180,27 +186,50 @@ Given overall feed mole fractions $\mathbf{z} = [z_{\text{acid}}, z_{\text{H}_2\
 
 ---
 
-### 2.6 Implicit BDF / Radau Film Evaporation Model (`linking_scale.py`, `mass_transfer.py`)
+### 2.6 Implicit BDF / Radau Film Evaporation & Two-Film Mass Transfer (`linking_scale.py`, `mass_transfer.py`, `properties.py`)
 
-For a liquid film of interfacial area $A = \pi d^2$ with molar inventory $\mathbf{n}(t) = [n_{\text{acid}}(t), \, n_{\text{H}_2\text{O}}(t)]^\top$, the instantaneous acid weight percentage is:
+For a liquid film of interfacial area $A$ with molar inventory $\mathbf{n}(t) = [n_{\text{acid}}(t), \, n_{\text{H}_2\text{O}}(t)]^\top$, the instantaneous acid weight percentage and liquid film thickness $\delta_L(t)$ are:
 
-$$w_{\text{acid}}(\mathbf{n}) = \frac{n_{\text{acid}} M_{\text{acid}}}{n_{\text{acid}} M_{\text{acid}} + n_{\text{H}_2\text{O}} M_{\text{H}_2\text{O}}} \times 100$$
+$$w_{\text{acid}}(\mathbf{n}) = \frac{n_{\text{acid}} M_{\text{acid}}}{n_{\text{acid}} M_{\text{acid}} + n_{\text{H}_2\text{O}} M_{\text{H}_2\text{O}}} \times 100, \qquad \delta_L(\mathbf{n}) = \frac{n_{\text{acid}} M_{\text{acid}} + n_{\text{H}_2\text{O}} M_{\text{H}_2\text{O}}}{\rho_L(w_{\text{acid}}, T) \, A_{\text{wafer}}}$$
 
-Binary gas-phase diffusivities $D_{ij}$ ($\text{m}^2/\text{s}$) are calculated from the **Fuller-Schettler-Giddings** correlation:
+#### A. Gas-Phase Mass Transfer Coefficient ($k_{G,i}$)
+Binary gas-phase diffusivities $D_{ij}$ ($\text{m}^2/\text{s}$) are calculated from the **Fuller–Schettler–Giddings** correlation:
 $$D_{ij} = \frac{10^{-7} \, T^{1.75} \left(\frac{1}{M_i} + \frac{1}{M_j}\right)^{1/2}}{(P / 101325) \left(v_i^{1/3} + v_j^{1/3}\right)^2}$$
 and combined via **Blanc's law** for mixture diffusivity $D_{i,\text{mix}}$:
 $$D_{i,\text{mix}} = \frac{1 - y_i}{\sum_{j \neq i} \frac{y_j}{D_{ij}}}$$
 
-The convective gas-phase mass transfer coefficient $k_{c,i}$ ($\text{m/s}$) is evaluated for either a laminar stationary disk or a turbulent spinning disk:
-$$k_{c,i} = \begin{cases} \dfrac{8}{\pi} \dfrac{D_{i,\text{mix}}}{d} & \text{(laminar disk)} \\[8pt] 5.6 \, \text{Re}_r^{1.1} \, \text{Sc}_i^{1/3} \dfrac{D_{i,\text{mix}}}{d} & \text{(turbulent spinning disk)} \end{cases}$$
+Using the true gas film density $\rho_g = \frac{P M_{\text{air}}}{R T_{\text{film}}}$ and Sutherland dynamic viscosity $\mu_g(T_{\text{film}})$ ($\nu_g = \mu_g / \rho_g$), with rotational Reynolds number $\text{Re}_r = \frac{\omega R_{\text{wafer}}^2}{\nu_g}$ and Schmidt number $\text{Sc}_i = \frac{\nu_g}{D_{i,\text{mix}}}$, the rotating-wafer gas-phase mass transfer coefficient (`mode="spinning_wafer"`) is:
+$$k_{G,i} = \sqrt{k_{G,0}^2 + k_{G,\text{rot}}^2}, \qquad k_{G,0} = \frac{8}{\pi}\frac{D_{i,\text{mix}}}{d}$$
+$$k_{G,\text{rot}} = \begin{cases}
+0.6205 \, D_{i,\text{mix}}^{2/3} \, \nu_g^{-1/6} \, \omega^{1/2} & \text{laminar spinning wafer } (\text{Re}_r < 2.5 \times 10^5, \text{ Sparrow \& Gregg / Levich}) \\[8pt]
+0.015 \, \text{Re}_r^{0.8} \, \text{Sc}_i^{1/3} \dfrac{D_{i,\text{mix}}}{R_{\text{wafer}}} & \text{turbulent spinning wafer } (\text{Re}_r \ge 2.5 \times 10^5, \text{ Dorfman / Kreith})
+\end{cases}$$
 
+#### B. Liquid-Phase Electrolyte Mass Transfer ($k_{L,i}$) & Two-Film Coupling ($K_{G,i}$)
+In concentrated $\text{H}_2\text{SO}_4$, liquid viscosity increases by an order of magnitude ($\mu_L \sim 10\text{–}25\text{ mPa}\cdot\text{s}$), reducing liquid-phase ambipolar/molecular diffusivity $D_L(w, T)$ (modeled via Nernst–Haskell limiting ionic diffusivity $D_0(298\text{ K}) = 2.02\times 10^{-9}\text{ m}^2/\text{s}$ and Stokes–Einstein scaling):
+$$D_L(w, T) = D_0(298\text{ K}) \left(\frac{T}{298.15}\right) \left(\frac{\mu_{\text{H}_2\text{O}}(298\text{ K})}{\mu_L(w, T)}\right)^{0.85}$$
+The liquid-side mass transfer coefficient $k_{L,i}$ combines thin-film conduction across $\delta_L(t)/2$ with Levich liquid-film rotation:
+$$k_{L,i} = \sqrt{\left(\frac{2 D_L}{\delta_L(t)}\right)^2 + \left(0.6205 \, D_L^{2/3} \, \nu_L^{-1/6} \, \omega^{1/2}\right)^2}$$
+Coupling gas and liquid resistances via **Two-Film Theory** yields the overall gas-side mass transfer coefficient $K_{G,i}$:
+$$\frac{1}{K_{G,i}} = \frac{1}{k_{G,i}} + \frac{m_i}{k_{L,i}}, \qquad m_i = \left(\frac{y_i^*}{x_i}\right)\left(\frac{c_G}{c_L}\right)$$
+where $m_i$ is the dimensionless interfacial partition slope.
+
+#### C. Liquid Electrical (Ionic) Conductivity ($\kappa$)
+The electrical conductivity $\kappa(w, T)$ ($\text{S/m}$) of the evaporating acid film is computed directly from the true equilibrium ion concentrations $c_k = c_{\text{tot}} \, x_{\text{spec},k}$ ($\text{mol/m}^3$) and Walden viscosity-corrected molar ionic conductivities $\lambda_k(w, T)$:
+$$\kappa(w, T) = \sum_{k \in \text{ions}} z_k^2 \, c_k(w, T) \, \tilde{\lambda}_k^0 \left(\frac{\mu_{\text{ref}}}{\mu_L(w, T)}\right)^{0.72} \left[1 + 0.015(T - 298.15)\right]$$
+This captures the classic non-monotonic conductivity behavior of $\text{H}_2\text{SO}_4\text{–H}_2\text{O}$ (peaking near $30\text{ wt\%}$ due to high $\text{H}_3\text{O}^+$ Grotthuss mobility, decreasing between $80 \to 96\text{ wt\%}$ as viscosity rises and free water is depleted).
+
+#### D. Stiff ODE System & Isothermal Film Justification
 The molar evaporation flux of component $i$ from the liquid interface into the bulk gas is:
-$$N_i(\mathbf{n}) = k_{c,i} \frac{P_{\text{system}}}{R T_{\text{air}}} \max\!\left(0, \; y_i^*(\mathbf{n}) - y_{i,\text{bulk}}\right)$$
-where $y_i^*(\mathbf{n}) = \frac{f_i^L(\mathbf{n}, T_{\text{system}}, P_{\text{system}})}{\hat{\phi}_i^V P_{\text{system}}}$ is the interfacial equilibrium gas mole fraction.
-
-The resulting stiff ODE system:
+$$N_i(\mathbf{n}) = K_{G,i} \frac{P_{\text{system}}}{R T_{\text{air}}} \max\!\left(0, \; y_i^*(\mathbf{n}) - y_{i,\text{bulk}}\right)$$
+where $y_i^*(\mathbf{n}) = \frac{f_i^L(\mathbf{n}, T_{\text{system}}, P_{\text{system}})}{\hat{\phi}_i^V P_{\text{system}}}$ is the interfacial equilibrium gas mole fraction. The resulting stiff ODE system:
 $$\frac{d\mathbf{n}}{dt} = \begin{bmatrix} -A \, N_{\text{acid}}(\mathbf{n}) \\ -A \, N_{\text{H}_2\text{O}}(\mathbf{n}) \end{bmatrix}$$
-is integrated implicitly in time using variable-order **Backward Differentiation Formulas (`method='BDF'`)** or **implicit Runge-Kutta (`method='Radau'`)** until the terminal event $w_{\text{acid}}(\mathbf{n}(t^*)) - w_{\text{required}} = 0$ is satisfied.
+is integrated implicitly using `method='BDF'` or `method='Radau'`.
+
+> **Note on the Isothermal Film Assumption on a Rotating Silicon Wafer**:
+> For a thin liquid film ($\delta_L \sim 0.05\text{–}0.5\text{ mm}$) on a temperature-controlled rotating silicon chuck ($k_{\text{Si}} \approx 148\text{ W/(m}\cdot\text{K)}$, $k_L \approx 0.35\text{ W/(m}\cdot\text{K)}$, convective gas $h_G \sim 10\text{–}40\text{ W/(m}\cdot\text{K)}$), the thermal **Biot number** across the liquid film is:
+> $$\text{Bi} = \frac{h_{\text{eff}} \, \delta_L}{k_L} \sim 0.01 - 0.05 \ll 0.1$$
+> and the cross-film thermal diffusion timescale is $\tau_{\text{th}} = \frac{\delta_L^2}{\alpha_L} \approx \frac{(2.5\times 10^{-4})^2}{1.4\times 10^{-7}} \approx 0.45\text{ s}$ (compared to evaporation timescales of minutes). Therefore, when the wafer chuck is actively heated/thermostatted, the **0D isothermal model is an excellent physical approximation**. A standalone `heat_transfer.py` module is provided for future non-isothermal/adiabatic chuck extensions.
 
 ---
 
@@ -214,5 +243,5 @@ All $\text{H}_2\text{SO}_4\text{–H}_2\text{O}$ validation benchmarks from `h2s
 | `tests/test_activity.py` | • Water activity coefficient $\gamma_w$ (apparent vs. true) at $80^\circ\text{C}$ vs. Table A<br>• Multi-temperature $\gamma_w$ ($0\text{–}330^\circ\text{C}$) isotherms, relative error, & 2D contour maps<br>• Stoichiometric mean ionic activity coefficient $\gamma_{\pm,\text{st}}$ vs. molality ($25^\circ\text{C}$) vs. Table 6 & Pitzer models | `h2so4_water_activity_80C_validation.png`<br>`h2so4_activity_coeff_isotherms.png`<br>`h2so4_activity_coeff_relative_error.png`<br>`h2so4_activity_coeff_contours.png`<br>`h2so4_gamma_pm_vs_molality.png`<br>`h2so4_gamma_pm_pitzer_comparison.png` |
 | `tests/test_reaction.py` | • Full 8-species speciation profile across apparent $x_{\text{SO}_3} \in [0, 1]$ at $298.15\text{ K}$ (Que et al., 2011)<br>• Temperature sweep ($273\text{–}650\text{ K}$) at $80\text{ wt\%}$ & $96\text{ wt\%}$ reference comparison<br>• 2D $(T, \text{wt\%})$ equilibrium speciation heatmaps & cross-sections | `h2so4_speciation_vs_x_298K.png`<br>`h2so4_speciation_coupled_activity_298K.png`<br>`h2so4_equilibrium_vs_temp_log.png`<br>`h2so4_equilibrium_vs_temp_normalized.png`<br>`h2so4_equilibrium_vs_temp_linear.png`<br>`h2so4_speciation_96wt_exp_comparison.png`<br>`h2so4_heatmap_all_species_log.png`<br>`h2so4_heatmap_interactive_comparison.png` |
 | `tests/test_properties.py` | • Liquid density $\rho(\text{wt\%}, T)$ vs. Perry's Handbook table<br>• Sherwood number vs. RPM (Levich spinning disk vs. stationary diffusion limit)<br>• Damköhler ($\text{Da}$), Marangoni ($\text{Ma}$), and liquid Lewis ($\text{Le}$) numbers vs. $T$<br>• Centrifugal vs. Marangoni stress competition & instability analysis | `h2so4_density_perrys_validation.png`<br>`h2so4_mtc_sherwood_vs_rpm.png`<br>`h2so4_dimensionless_Da_Ma_Le.png`<br>`h2so4_marangoni_vs_centrifugal_stress.png` |
-| `tests/test_linking_scale.py` | • Liquid film thickness effect ($0.1\text{–}2.0\text{ mm}$) on drying time ($80 \to 96\text{ wt\%}$)<br>• Multi-temperature evaporation trajectories, 3D surface $(t, T, \text{wt\%})$, and 2D scatter map<br>• Process time sensitivity heatmap across $(\text{RPM}, T_{\text{system}})$ | `h2so4_thickness_effect_evaporation.png`<br>`h2so4_evaporation_time_evolution.png`<br>`h2so4_evaporation_3d_surface.png`<br>`h2so4_temp_time_evaporation_map.png`<br>`h2so4_sensitivity_heatmap_rpm_temp.png` |
+| `tests/test_linking_scale.py` | • Liquid film thickness effect ($0.1\text{–}2.0\text{ mm}$) on drying time ($80 \to 96\text{ wt\%}$)<br>• Unified 4-panel 2D parametric heatmap dashboard: liquid $\text{H}_2\text{SO}_4\text{ wt\%}$, exhaust gas $\text{H}_2\text{SO}_4\text{ wt\%}$, liquid ionic conductivity $\kappa$ ($\text{S/m}$), and coupled trajectories<br>• Process time sensitivity heatmap across $(\text{RPM}, T_{\text{system}})$ | `h2so4_thickness_effect_evaporation.png`<br>`h2so4_evaporation_time_evolution.png`<br>`h2so4_parametric_dashboard_heatmaps.png`<br>`h2so4_temp_time_evaporation_map.png`<br>`h2so4_sensitivity_heatmap_rpm_temp.png` |
 
