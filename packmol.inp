@@ -1,0 +1,19 @@
+
+tolerance 2.0
+filetype xyz
+output system_packed.xyz
+
+structure h2so4.xyz
+  number 1000
+  inside cube 2.0 2.0 2.0 48.0
+end structure
+
+structure h2o.xyz
+  number 100
+  inside cube 2.0 2.0 2.0 48.0
+end structure
+
+structure so3.xyz
+  number 50
+  inside cube 2.0 2.0 2.0 48.0
+end structure

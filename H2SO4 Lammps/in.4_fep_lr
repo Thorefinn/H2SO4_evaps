@@ -1,0 +1,52 @@
+
+# =========================================================================
+# LAMMPS Phase: 4_fep_lr
+# =========================================================================
+units           real
+atom_style      full
+boundary        p p p
+
+pair_style      lj/cut/coul/long/soft 1 0.5 10.0 14.0 14.0
+bond_style      harmonic
+angle_style     harmonic
+dihedral_style  opls
+improper_style  cvff
+
+# Load the geometry (either from system.data OR a restart file)
+read_restart restart.3_fep_sr
+
+# Re-apply force field parameters
+pair_coeff      * * 0.0 1.0 1.0
+include         system.in.settings
+
+# Re-define groups (Restarts remember these, but redefining is safe)
+group           target_mol molecule 1
+group           solvent subtract all target_mol
+
+kspace_style    pppm 1.0e-4
+log             log.4_fep_LR.txt
+print           "Starting FEP Long-Range..."
+fix             fxNVT all nvt temp 400.0 400.0 100.0
+
+variable        dT equal 5000       
+variable        n_windows equal 11   
+variable        dlambda equal 1.0/10.0
+
+fix             fAdaptLR all adapt/fep 1 atom charge * v_lambda_LR
+compute         cFepLR all fep 400.0 atom charge target_mol v_lambda_LR
+
+thermo          1000
+thermo_style    custom step temp press vol density pe
+
+label           loop_LR
+variable        w2 loop ${n_windows}
+    variable    lambda_LR equal (v_w2-1)*v_dlambda
+    run         1000
+    fix         fOutLR all ave/time 1 1 500 c_cFepLR[1] c_cFepLR[2] file fep_LR_window_${w2}.dat
+    run         ${dT}
+    unfix       fOutLR
+next            w2
+jump            SELF loop_LR
+unfix           fxNVT
+
+write_restart   restart.4_fep_lr

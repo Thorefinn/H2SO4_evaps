@@ -1,0 +1,65 @@
+# Give the system a tiny bit of heat (50 K) and let it untangle
+# with a strict limit: atoms cannot move more than 0.05 Angstroms per step.
+print           "Starting NVE/limit relaxation..."
+Starting NVE/limit relaxation...
+velocity        all create 50.0 87287 loop geom
+fix             fxRelax all nve/limit 0.05
+thermo          1000
+thermo_style    custom step temp press vol density pe
+run             10000
+PPPM initialization ...
+  using 12-bit tables for long-range coulomb (src/kspace.cpp:342)
+  G vector (1/distance) = 0.19323586
+  grid = 8 8 8
+  stencil order = 5
+  estimated absolute RMS force accuracy = 0.018802233
+  estimated relative force accuracy = 5.6622365e-05
+  using double precision FFTW3
+  3d grid and FFT values/proc = 936 64
+Generated 0 of 490545 mixed pair_coeff terms from geometric mixing rule
+Per MPI rank memory allocation (min/avg/max) = 9.903 | 9.966 | 10.23 Mbytes
+   Step          Temp          Press          Volume        Density         PotEng    
+         0   50            -2183.8882      8000           1.2588483     -1063.6939    
+      1000   40.184746     -1718.1246      8000           1.2588483     -1049.495     
+      2000   44.11426      -2530.0306      8000           1.2588483     -1054.8059    
+      3000   45.68113      -2516.2531      8000           1.2588483     -1057.002     
+      4000   43.247198     -946.92807      8000           1.2588483     -1053.6504    
+      5000   48.77975      -1743.0741      8000           1.2588483     -1061.0458    
+      6000   49.569126     -2709.2612      8000           1.2588483     -1062.212     
+      7000   53.862459     -2373.989       8000           1.2588483     -1067.7294    
+      8000   51.77623      -2380.2776      8000           1.2588483     -1064.9928    
+      9000   53.480249     -3590.5774      8000           1.2588483     -1067.3931    
+     10000   53.646941     -1981.3601      8000           1.2588483     -1067.5754    
+Loop time of 10.9246 on 10 procs for 10000 steps with 450 atoms
+
+Performance: 79.088 ns/day, 0.303 hours/ns, 915.368 timesteps/s, 411.916 katom-step/s
+95.9% CPU use with 10 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 1.7999     | 4.7282     | 6.9608     |  77.7 | 43.28
+Bond    | 0.018828   | 0.061389   | 0.10401    |  10.3 |  0.56
+Kspace  | 2.3649     | 4.62       | 7.5854     |  78.3 | 42.29
+Neigh   | 0.036557   | 0.037208   | 0.037853   |   0.3 |  0.34
+Comm    | 1.2865     | 1.3505     | 1.4132     |   3.1 | 12.36
+Output  | 0.00026917 | 0.0003149  | 0.00047283 |   0.0 |  0.00
+Modify  | 0.0034418  | 0.005979   | 0.0094605  |   2.1 |  0.05
+Other   |            | 0.1209     |            |       |  1.11
+
+Nlocal:             45 ave          68 max          16 min
+Histogram: 1 0 1 1 1 1 1 2 1 1
+Nghost:         4458.6 ave        4726 max        4257 min
+Histogram: 2 1 2 1 0 0 2 0 0 2
+Neighs:        21394.7 ave       33048 max        7222 min
+Histogram: 1 1 0 0 2 1 3 1 0 1
+
+Total # of neighbors = 213947
+Ave neighs/atom = 475.43778
+Ave special neighs/atom = 4.9777778
+Neighbor list builds = 43
+Dangerous builds = 0
+unfix           fxRelax
+
+# --- Phase 1: NPT Equilibration ---
+log             log.1_npt_equilibration.txt

@@ -1,0 +1,12 @@
+print           "Starting FEP Long-Range..."
+Starting FEP Long-Range...
+fix             fxNVT all nvt temp 400.0 400.0 100.0
+
+variable        dT equal 5000
+variable        n_windows equal 11
+variable        dlambda equal 1.0/10.0
+
+fix             fAdaptLR all adapt/fep 1 atom charge * v_lambda_LR
+compute         cFepLR all fep 400.0 atom charge target_mol v_lambda_LR
+ERROR: Invalid range string: target_mol (src/FEP/compute_fep.cpp:107)
+Last command: compute         cFepLR all fep 400.0 atom charge target_mol v_lambda_LR
