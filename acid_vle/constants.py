@@ -27,6 +27,9 @@ mol_weight_f_neg = 18.998 / 1000 # kg/mol (F-)
 mol_weight_hf2   = 39.004 / 1000 # kg/mol (HF2-)
 mol_weight_h2f3  = 59.010 / 1000 # kg/mol (H2F3-)
 
+# Fuller-Schettler-Giddings diffusion volumes [cm^3/mol] for [Air, H2SO4, H2O]
+dif_vol = np.array([20.1, 51.96, 12.7])
+
 # Critical property data for H2SO4, SO3, H2O
 comp_data = {
     "H2SO4": {

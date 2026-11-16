@@ -9,8 +9,14 @@ def antopine_pressure(C1,C2,C3,C4,C5,C6,C7,T):
 
 # Antoine function for water
 def antoine_pressure_H2O(temp):
-    logP = 8.14019 + (1810.94/(temp-273 + 244.485))
-    return np.exp(logP) *133.332
+    """
+    Vapor pressure of water using the standard Antoine equation.
+    temp: Temperature in Kelvin (K)
+    Returns: Vapor pressure in Pascals (Pa)
+    """
+    temp_C = temp - 273.15
+    log10_P_mmHg = 8.14019 - (1810.94 / (temp_C + 244.485))
+    return (10.0 ** log10_P_mmHg) * 133.322
 
 # DIPPR 101 function for water
 def get_psat_water(T):

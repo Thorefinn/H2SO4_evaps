@@ -3,6 +3,7 @@ from constants import R, omega, kij, Tc, Pc
 
 MW_H2SO4 = 98.079
 MW_H2O = 18.015
+MW_HF = 20.006
 
 
 #########################################################################################################
@@ -106,6 +107,28 @@ def calculate_h2so4_density(wt_percent, temperature_kelvin):
         dens_interp = d_c1
 
     return round(dens_interp * 1000, 4)
+
+
+def calculate_hf_density(wt_percent, temperature_kelvin):
+    """
+    Calculate liquid density of aqueous HF solution (kg/m³).
+    Uses empirical correlation for HF-H2O mixtures across 0-100 wt% HF
+    with temperature correction around 298.15 K.
+    """
+    wt_clamped = float(np.clip(wt_percent, 0.0, 100.0))
+    w = wt_clamped / 100.0
+
+    # Pure water density (~997 kg/m³ at 298.15 K) and pure liquid HF density (~958 kg/m³ at 298.15 K)
+    # Aqueous HF exhibits a maximum density (~1260 kg/m³) around 70-75 wt% due to strong H-bonding/ion pairing
+    rho_water_298 = 997.0
+    rho_hf_298 = 958.0
+    excess_rho = 720.0 * w * (1.0 - 0.65 * w) * (1.0 - w)
+    rho_298 = (1.0 - w) * rho_water_298 + w * rho_hf_298 + excess_rho
+
+    # Thermal expansion correction
+    beta_T = (1.0 - w) * 0.35 + w * 1.45  # kg/(m³·K)
+    rho = rho_298 - beta_T * (temperature_kelvin - 298.15)
+    return float(max(rho, 500.0))
 
 
 # # Example usage

@@ -1,74 +1,69 @@
 import numpy as np
-from properties import calculate_h2so4_density
-from properties import MW_H2SO4, MW_H2O
+from properties import calculate_h2so4_density, calculate_hf_density
+from constants import mol_weight_h2so4, mol_weight_h2o, mol_weight_hf
 
 
-
-def h2so4_mole_fraction(mass_percent:float, T_system:float)-> dict:
+def h2so4_mole_fraction(mass_percent: float, T_system: float, thickness: float = 0.00025, model: str = 'H2SO4') -> dict:
     """
-    Calculate mole fractions and absolute moles of H2SO4 and H2O in a solution.
+    Calculate mole fractions and absolute moles of acid (H2SO4 or HF) and H2O in a solution.
 
     Parameters:
     -----------
     mass_percent : float
-        Mass percentage of H2SO4 in solution (0-100).
-    volume_L : float, optional
-        Volume of the solution in liters. Required if you want absolute moles.
-    density_g_per_mL : float, optional
-        Density of the solution in Kg/m3. Required with volume_L to get absolute moles.
+        Mass percentage of acid in solution (0-100).
+    T_system : float
+        Temperature of the solution in Kelvin.
+    thickness : float, optional
+        Liquid film thickness in meters (default: 0.00025 m).
+    model : str, optional
+        Acid model ('H2SO4' or 'HF').
 
     Returns:
     --------
     results : dict
-        Contains mole fractions (H2SO4, H2O) and, if volume & density given, absolute moles.
+        Contains mole fractions, absolute moles [mol], and molar concentrations [mol/m^3].
     """
-    # for k, v in enumerate(**kargs):
-   
-    # Constants
-    M_H2SO4 = MW_H2SO4   # kg/mol
-    M_H2O   = MW_H2O    # kg/mol
+    if model == 'HF':
+        M_acid = mol_weight_hf   # kg/mol
+        density_sol = calculate_hf_density(mass_percent, T_system)  # kg/m3
+    else:
+        M_acid = mol_weight_h2so4  # kg/mol
+        density_sol = calculate_h2so4_density(mass_percent, T_system)  # kg/m3
 
-    ## Mass fractions
-    w_h2so4 = mass_percent / 100.0
-    w_h2o   = 1 - w_h2so4
+    M_H2O = mol_weight_h2o  # kg/mol
 
-    volume_m3 = thickness_to_volof_liquid(0.00025)
+    # Mass fractions
+    w_acid = np.clip(mass_percent / 100.0, 0.0, 1.0)
+    w_h2o  = 1.0 - w_acid
 
-    # Density of H2SO4 
-    density_sol = calculate_h2so4_density(mass_percent, T_system) # kg/m3 
-    mass_sol = density_sol * volume_m3 # kg 
-    
-    mass_h2SO4 = mass_sol * (w_h2so4)
-    mass_h2o = mass_sol * (w_h2o)
+    volume_m3 = thickness_to_volof_liquid(thickness)
+    mass_sol = density_sol * volume_m3  # kg
 
+    mass_acid = mass_sol * w_acid
+    mass_h2o  = mass_sol * w_h2o
 
-
-    # Absolute moles of H2O
-    n_h2o = mass_h2o / MW_H2O
-    n_h2so4 = mass_h2SO4 / MW_H2SO4
+    # Absolute moles [mol]
+    n_h2o  = mass_h2o / M_H2O
+    n_acid = mass_acid / M_acid
 
     # Total moles and mole fractions
-    total_moles = n_h2so4 + n_h2o
-    x_h2so4 = n_h2so4 / total_moles
-    x_h2o   = 1 - x_h2so4
+    total_moles = n_acid + n_h2o
+    x_acid = n_acid / total_moles if total_moles > 0 else 0.0
+    x_h2o  = 1.0 - x_acid
 
-    # Concentrations (mol/l)
-    mass = n_h2so4 * M_H2SO4 + n_h2o * M_H2O  # total mass in kg
-    density = mass / (volume_m3 / 1000)  # density in kg/m
-    volume_m3 = mass / density  # volume in m3
-    # volume_m3 = volume_m3 * 1000  # volume in L
-    # conc in volume m3
-    c_h2so4 = n_h2so4 / volume_m3
-    c_h2o   = n_h2o / volume_m3
+    # Molar concentrations [mol/m^3]
+    c_acid = n_acid / volume_m3 if volume_m3 > 0 else 0.0
+    c_h2o  = n_h2o / volume_m3 if volume_m3 > 0 else 0.0
 
-    
     return {
-        "moles_H2SO4": n_h2so4,
+        "moles_H2SO4": n_acid,
         "moles_H2O": n_h2o,
-        "mole_fraction_H2SO4": x_h2so4,
+        "mole_fraction_H2SO4": x_acid,
         "mole_fraction_H2O": x_h2o,
-        "concentration_H2SO4_M": c_h2so4,
-        "concentration_H2O_M": c_h2o
+        "concentration_H2SO4_M": c_acid,
+        "concentration_H2O_M": c_h2o,
+        "volume_m3": volume_m3,
+        "density_kg_m3": density_sol
     }
 
 

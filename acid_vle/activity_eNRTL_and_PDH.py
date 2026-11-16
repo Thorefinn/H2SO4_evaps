@@ -2,7 +2,7 @@ import numpy as np
 from scipy.optimize import minimize
 from activity_helper_functions import tau_ij, G_ij, ionic_strength, calculate_fused_salt_I0x
 from activity_PDH import ln_gamma_PDH_molecular, ln_gamma_PDH_ionic
-from properties import calculate_h2so4_density
+from properties import calculate_h2so4_density, calculate_hf_density
 from activity_helper_functions import dielectric_mix_H2SO4, dielectric_mix_HF, compute_Aj
 from constants import mol_weight_h2o, mol_weight_h2so4, mol_weight_H3O, mol_weight_HSO4, mol_weight_SO4, mol_weight_H5O2, mol_weight_SO3, mol_weight_H2S2O7, mol_weight_hf, mol_weight_h_pos, mol_weight_f_neg, mol_weight_hf2, mol_weight_h2f3
 from constants import dielectric_solvent_constant_H2SO4, dielectric_solvent_constant_HF, species_H2SO4,species_HF
@@ -74,7 +74,10 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
     
     # 3. Physical Props
     mass_percent_val = wt
-    sol_density = calculate_h2so4_density(mass_percent_val, T_system)
+    if model == 'HF':
+        sol_density = calculate_hf_density(mass_percent_val, T_system)
+    else:
+        sol_density = calculate_h2so4_density(mass_percent_val, T_system)
     
     
     avg_molar_mass = np.sum(x * M_array)

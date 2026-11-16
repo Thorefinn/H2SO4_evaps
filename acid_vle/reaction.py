@@ -59,114 +59,120 @@ def calculate_hf_rxn_equi(T):
 #######################################################################################################################
 # Actually used in the main code
 # ## Full equilibrium solver with all species as unknowns with log-linear equations
-def calculate_sulfuric_equilibrium(K_vals, n_H2SO4_init, n_H2O_init):
+def calculate_sulfuric_equilibrium(K_vals, n_H2SO4_init, n_H2O_init, gamma_array=None):
     """
     Calculates the equilibrium mole fractions of all species given initial 
     amounts of H2SO4 and H2O.
 
     Args:
         K_vals (array): The calculated equilibrium constants [K1, K2, K3, K4, K5].
-        n_H2SO4_init (float): Initial moles (or concentration) of H2SO4.
-        n_H2O_init (float): Initial moles (or concentration) of H2O.
+        n_H2SO4_init (float): Initial moles (or mole fraction) of H2SO4.
+        n_H2O_init (float): Initial moles (or mole fraction) of H2O.
+        gamma_array (array, optional): Activity coefficients aligned with
+            ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7'].
 
     Returns:
         dict: A dictionary containing the equilibrium mole fractions of:
-              ['H2SO4', 'HSO4-', 'SO4--', 'H3O+', 'H5O2+', 'SO3', 'H2S2O7', 'H2O']
+              ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7']
     """
+    species_names = ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7']
 
-    # 1. Determine Total Elemental Budgets (Mass Balance Targets)
-    # ---------------------------------------------------------
-    # Sulfuric acid (H2SO4) contributes 1 Sulfur and 2 Hydrogens
-    # Water (H2O) contributes 0 Sulfur and 2 Hydrogens
-    
-    target_S = n_H2SO4_init
-    target_H = (2 * n_H2SO4_init) + (2 * n_H2O_init)
-    
-    # Handle edge case: If no sulfur is present, return pure water (or empty)
-    if target_S <= 1e-20:
-        return {k: (1.0 if k == 'H2O' else 0.0) for k in 
-                ['H2SO4', 'HSO4-', 'SO4--', 'H3O+', 'H5O2+', 'SO3', 'H2S2O7', 'H2O']}
+    # Normalize initial inputs to O(1) total moles for numerical conditioning
+    n_tot_in = float(n_H2SO4_init + n_H2O_init)
+    if n_tot_in <= 1e-30:
+        return {k: (1.0 if k == 'H2O' else 0.0) for k in species_names}
+
+    n_acid = float(n_H2SO4_init) / n_tot_in
+    n_water = float(n_H2O_init) / n_tot_in
+
+    # Edge case: Pure water (no sulfur present)
+    if n_acid <= 1e-15:
+        return {k: (1.0 if k == 'H2O' else 0.0) for k in species_names}
+
+    target_S = n_acid
+    target_H = (2.0 * n_acid) + (2.0 * n_water)
+
+    if gamma_array is None:
+        log_g = np.zeros(8)
+    else:
+        log_g = np.log(np.maximum(np.asarray(gamma_array, dtype=float), 1e-30))
 
     # 2. Define the System of Equations
-    # ---------------------------------------------------------
     def residuals(log_n):
-        # Convert log moles back to moles for linear summation
-        n = np.exp(log_n)
-        
-        # Calculate current Mole Fractions (x)
-        # We need x for the K equations (Law of Mass Action)
+        log_n_clipped = np.clip(log_n, -80.0, 20.0)
+        n = np.exp(log_n_clipped)
         n_total = np.sum(n)
-        x = n / n_total 
-        
-        # Map indices for clarity:
-        # 0:H2O, 1:H2SO4, 2:H3O+, 3:HSO4-, 4:SO4--, 5:H5O2+, 6:SO3, 7:H2S2O7
-        x_h2o, x_h2so4, x_h3o, x_hso4, x_so4, x_h5o2, x_so3, x_h2s2o7 = x
+        log_x = log_n_clipped - np.log(n_total)
+
+        # Indices: 0:H2O, 1:H2SO4, 2:H3O+, 3:HSO4-, 4:SO4--, 5:H5O2+, 6:SO3, 7:H2S2O7
+        # True log-activities: ln(a_i) = ln(x_i) + ln(gamma_i)
+        la = log_x + log_g
 
         # --- Equilibrium Laws (Log-Linear Form) ---
         # R1: H2SO4 + H2O <-> HSO4- + H3O+
-        eq1 = np.log(x_hso4) + np.log(x_h3o) - np.log(x_h2so4) - np.log(x_h2o) - np.log(K_vals[0])
-        
+        eq1 = la[3] + la[2] - la[1] - la[0] - np.log(K_vals[0])
+
         # R2: HSO4- + H2O <-> SO4-- + H3O+
-        eq2 = np.log(x_so4) + np.log(x_h3o) - np.log(x_hso4) - np.log(x_h2o) - np.log(K_vals[1])
-        
+        eq2 = la[4] + la[2] - la[3] - la[0] - np.log(K_vals[1])
+
         # R3: H3O+ + H2O <-> H5O2+
-        eq3 = np.log(x_h5o2) - np.log(x_h3o) - np.log(x_h2o) - np.log(K_vals[2])
-        
+        eq3 = la[5] - la[2] - la[0] - np.log(K_vals[2])
+
         # R4: SO3 + H2O <-> H2SO4
-        eq4 = np.log(x_h2so4) - np.log(x_so3) - np.log(x_h2o) - np.log(K_vals[3])
-        
+        eq4 = la[1] - la[6] - la[0] - np.log(K_vals[3])
+
         # R5: SO3 + H2SO4 <-> H2S2O7
-        eq5 = np.log(x_h2s2o7) - np.log(x_so3) - np.log(x_h2so4) - np.log(K_vals[4])
-        
+        eq5 = la[7] - la[6] - la[1] - np.log(K_vals[4])
+
         # --- Conservation Laws (Linear Form) ---
-        
-        # Sulfur Balance (Total S in all species must equal input S)
-        # S species indices: 1(H2SO4), 3(HSO4-), 4(SO4--), 6(SO3), 7(H2S2O7-has 2 S)
-        calc_S = n[1] + n[3] + n[4] + n[6] + 2*n[7]
+        calc_S = n[1] + n[3] + n[4] + n[6] + 2.0 * n[7]
         eq_S = calc_S - target_S
-        
-        # Hydrogen Balance (Total H in all species must equal input H)
-        # H species: 0(H2O-2), 1(H2SO4-2), 2(H3O+-3), 3(HSO4--1), 5(H5O2+-5), 7(H2S2O7-2)
-        calc_H = 2*n[0] + 2*n[1] + 3*n[2] + n[3] + 5*n[5] + 2*n[7]
+
+        calc_H = 2.0 * n[0] + 2.0 * n[1] + 3.0 * n[2] + n[3] + 5.0 * n[5] + 2.0 * n[7]
         eq_H = calc_H - target_H
-        
-        # Charge Balance (Sum of positives must equal sum of negatives)
-        # Pos: H3O+(2), H5O2+(5) | Neg: HSO4-(3), SO4--(4, charge -2)
-        calc_charge = (n[2] + n[5]) - (n[3] + 2*n[4])
+
+        calc_charge = (n[2] + n[5]) - (n[3] + 2.0 * n[4])
         eq_C = calc_charge
-        
+
         return [eq1, eq2, eq3, eq4, eq5, eq_S, eq_H, eq_C]
 
-    # 3. Solve
-    # ---------------------------------------------------------
-    # Initial guess in log-space (log(1e-5) approx -11.5). 
-    # Using a small uniform guess helps convergence from arbitrary start points.
-    initial_guess = np.full(8, -5.0) 
-    
-    sol = root(residuals, initial_guess, method='lm') # lm
+    # 3. Solve with physically informed initial guess
+    initial_guess = np.log(np.array([
+        max(n_water, 1e-6),
+        max(n_acid * 0.2, 1e-6),
+        max(min(n_acid, n_water) * 0.5, 1e-6),
+        max(min(n_acid, n_water) * 0.4, 1e-6),
+        max(min(n_acid, n_water) * 0.05, 1e-7),
+        max(min(n_acid, n_water) * 0.05, 1e-7),
+        1e-9,
+        1e-9
+    ]))
+
+    sol = root(residuals, initial_guess, method='lm')
+    if not sol.success or np.max(np.abs(residuals(sol.x))) > 1e-4:
+        sol_fallback = root(residuals, np.full(8, -5.0), method='lm')
+        if np.max(np.abs(residuals(sol_fallback.x))) < np.max(np.abs(residuals(sol.x))):
+            sol = sol_fallback
+    if not sol.success or np.max(np.abs(residuals(sol.x))) > 1e-4:
+        sol_hybr = root(residuals, initial_guess, method='hybr')
+        if np.max(np.abs(residuals(sol_hybr.x))) < np.max(np.abs(residuals(sol.x))):
+            sol = sol_hybr
 
     # 4. Format Output
-    # ---------------------------------------------------------
-    if sol.success:
-        n_final = np.exp(sol.x)
-        # Normalize to get mole fractions
-        x_final = n_final / np.sum(n_final)
-        
-        # Map back to names as requested
-        species_out = {
-            'H2O': x_final[0],
-            'H2SO4': x_final[1],
-            'H3O+': x_final[2],
-            'HSO4-': x_final[3],
-            'SO4--': x_final[4],
-            'H5O2+': x_final[5],
-            'SO3': x_final[6],
-            'H2S2O7': x_final[7]
-        }
-        return species_out
-    else:
-        # Fallback for solver failure (rare with LM method)
-        return None
+    n_final = np.exp(np.clip(sol.x, -80.0, 20.0))
+    x_final = n_final / np.sum(n_final)
+
+    species_out = {
+        'H2O': x_final[0],
+        'H2SO4': x_final[1],
+        'H3O+': x_final[2],
+        'HSO4-': x_final[3],
+        'SO4--': x_final[4],
+        'H5O2+': x_final[5],
+        'SO3': x_final[6],
+        'H2S2O7': x_final[7]
+    }
+    return species_out
     
 
 
@@ -393,35 +399,78 @@ from scipy.optimize import least_squares
 
 
 ###############################################################################
-def calculate_hf_equilibrium(K_vals, m_HF_init, m_H2O_init):
+def calculate_hf_equilibrium(K_vals, m_HF_init, m_H2O_init, gamma_array=None):
+    """
+    Solves HF-H2O chemical speciation equilibrium (Elmaazouzi et al., 2021).
+    Automatically converts arbitrary input mole ratios (m_HF_init, m_H2O_init)
+    to the molality basis (mol per kg of H2O, where m_H2O_ref = 1000 / 18.015 = 55.5093)
+    required by K1, K2, K3, and scales output back to the input basis.
+    """
     K1, K2, K3 = K_vals
+    m_H2O_ref = 1000.0 / 18.015  # 55.5093 mol H2O per kg solvent
+
+    # Handle pure water or pure HF boundary cases
+    if m_HF_init <= 1e-15:
+        return {
+            'H2O': max(float(m_H2O_init), 1.0),
+            'HF': 0.0,
+            'H+': 0.0,
+            'F-': 0.0,
+            'HF2-': 0.0,
+            'H2F3-': 0.0
+        }
+    if m_H2O_init <= 1e-15:
+        return {
+            'H2O': 0.0,
+            'HF': max(float(m_HF_init), 1.0),
+            'H+': 0.0,
+            'F-': 0.0,
+            'HF2-': 0.0,
+            'H2F3-': 0.0
+        }
+
+    # Scale inputs to molality (mol per kg of water) so K1, K2, K3 are dimensionally consistent
+    scale_to_molal = m_H2O_ref / float(m_H2O_init)
+    m_HF_molal = float(m_HF_init) * scale_to_molal
+
+    if gamma_array is None:
+        gamma_ratio_1, gamma_ratio_2, gamma_ratio_3 = 1.0, 1.0, 1.0
+    else:
+        # species_HF = ['H2O', 'HF', 'H+', 'F-', 'HF2-', 'H2F3-']
+        g = np.maximum(np.asarray(gamma_array, dtype=float), 1e-30)
+        gamma_ratio_1 = (g[2] * g[3]) / g[1]
+        gamma_ratio_2 = (g[1] * g[3]) / g[4]
+        gamma_ratio_3 = (g[1] * g[4]) / g[5]
 
     def residuals(log_m):
-        m = np.exp(log_m)
+        log_m_clipped = np.clip(log_m, -80.0, 25.0)
+        m = np.exp(log_m_clipped)
         m_HF, m_H, m_F, m_HF2, m_H2F3 = m
-        gamma_ratio_1, gamma_ratio_2, gamma_ratio_3 = 1.0, 1.0, 1.0
-        eq1 = np.log(m_H) + np.log(m_F) - np.log(m_HF) - np.log(K1) + np.log(gamma_ratio_1)
-        eq2 = np.log(m_HF) + np.log(m_F) - np.log(m_HF2) - np.log(K2) + np.log(gamma_ratio_2)
-        eq3 = np.log(m_HF) + np.log(m_HF2) - np.log(m_H2F3) - np.log(K3) + np.log(gamma_ratio_3)
-        eq4 = (m_HF + m_F + 2*m_HF2 + 3*m_H2F3) - m_HF_init
-        eq5 = m_H - (m_F + m_HF2 + m_H2F3)
+        eq1 = log_m_clipped[1] + log_m_clipped[2] - log_m_clipped[0] - np.log(K1) + np.log(gamma_ratio_1)
+        eq2 = log_m_clipped[0] + log_m_clipped[2] - log_m_clipped[3] - np.log(K2) + np.log(gamma_ratio_2)
+        eq3 = log_m_clipped[0] + log_m_clipped[3] - log_m_clipped[4] - np.log(K3) + np.log(gamma_ratio_3)
+        eq4 = ((m_HF + m_F + 2.0 * m_HF2 + 3.0 * m_H2F3) - m_HF_molal) / max(m_HF_molal, 1e-12)
+        eq5 = (m_H - (m_F + m_HF2 + m_H2F3)) / max(m_HF_molal, 1e-12)
         return [eq1, eq2, eq3, eq4, eq5]
 
-    # ← this was missing from my previous suggestion
     initial_guess = np.log(np.array([
-        m_HF_init * 0.9,
-        m_HF_init * 0.05,
-        m_HF_init * 0.05,
-        m_HF_init * 0.001,
-        m_HF_init * 0.0001
+        m_HF_molal * 0.9,
+        m_HF_molal * 0.05,
+        m_HF_molal * 0.05,
+        m_HF_molal * 0.001,
+        m_HF_molal * 0.0001
     ]) + 1e-15)
 
-    sol = root(residuals, initial_guess, method='lm')
+    sol = root(residuals, initial_guess, method='hybr')
+    if not sol.success or np.max(np.abs(residuals(sol.x))) > 1e-5:
+        sol_lm = root(residuals, initial_guess, method='lm')
+        if np.max(np.abs(residuals(sol_lm.x))) < np.max(np.abs(residuals(sol.x))):
+            sol = sol_lm
 
-    if sol.success:
-        m_final = np.exp(sol.x)
+    if sol.success or np.max(np.abs(residuals(sol.x))) < 1e-3:
+        m_final = np.exp(np.clip(sol.x, -80.0, 25.0)) / scale_to_molal
         return {
-            'H2O': m_H2O_init,
+            'H2O': float(m_H2O_init),
             'HF':   m_final[0],
             'H+':   m_final[1],
             'F-':   m_final[2],
