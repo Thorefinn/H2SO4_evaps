@@ -21,6 +21,40 @@ def rxn_equi(A, B,T, suppression_factor=0.226): #0.2560
 
     return K_vals
 
+import numpy as np
+
+def calculate_hf_rxn_equi(T):
+    """
+    Calculates the chemical equilibrium constants (K1, K2, K3) for the HF-H2O 
+    speciation system at a given temperature T (in Kelvin).
+    
+    Reactions:
+    K1: HF <=> H+ + F-
+    K2: HF + F- <=> HF2-
+    K3: HF + HF2- <=> H2F3-
+    """
+    T0 = 298.15 # Reference temperature in Kelvin
+    
+    # Parameters from Table 2: [lnK_T0, K_b, K_c]
+    params = {
+        'K1': [-7.2876,  1537.8, -24.015], #
+        'K2': [ 1.6292, -540.34,   1.419], #
+        'K3': [-0.6932,  -95.18,  -2.038]  #
+    }
+    
+    K_vals = []
+    for key in ['K1', 'K2', 'K3']:
+        lnK_T0, K_b, K_c = params[key]
+        
+        # Equation 8 from the Elmaazouzi et al. paper
+        lnK_T = (lnK_T0 
+         + K_b * ((1.0 / T) - (1.0 / T0)) 
+         + K_c * (np.log(T / T0) + (T0 / T) - 1.0))
+                 
+        K_vals.append(np.exp(lnK_T))
+        
+    return K_vals # Returns [K1, K2, K3]
+
 
 #######################################################################################################################
 # Actually used in the main code
@@ -288,3 +322,111 @@ def acid_equilibrium_reduced(K_array, c_H2SO4_init, c_H2O_init,
     }
     return species
 
+########################################### HF reaction equilibrium function ##########################################
+# Paper: Chemical Speciation, Thermodynamic Properties, and Salt Solubility in Aqueous Hydrogen Fluoride at Various 
+# Temperatures Part I: Liquid Chemical composition and Thermodynamics Properties of the HF-H2O system. 
+# https://doi.org/10.1016/j.jfluchem.2021.109918
+
+import numpy as np
+from scipy.optimize import root
+
+# def calculate_hf_equilibrium(K_vals, m_HF_init, m_H2O_init, T_system=None, max_iter=1, tol=1e-7):
+#     """
+#     Solves HF speciation. 
+#     Note: To fully fix Bug 4, max_iter should be > 1 and you'd pass the eNRTL function in.
+#     For now, this fixed version resolves your NameError and Circular Import.
+#     """
+#     K1, K2, K3 = K_vals
+    
+#     # 1. Define initial_guess LOCALLY to avoid NameError and Circular Imports
+#     initial_guess = np.log(np.array([
+#         m_HF_init * 0.9,   # HF
+#         m_HF_init * 0.05,  # H+
+#         m_HF_init * 0.05,  # F-
+#         m_HF_init * 0.001, # HF2-
+#         m_HF_init * 0.0001 # H2F3-
+#     ]) + 1e-15)
+
+#     # placeholder for gamma ratios (Bug 4)
+#     # If it's the first run or max_iter=1, we assume ideal (gamma=1)
+#     gr1, gr2, gr3 = 1.0, 1.0, 1.0
+
+#     def residuals(log_m):
+#         m = np.exp(log_m)
+#         m_HF, m_H, m_F, m_HF2, m_H2F3 = m
+        
+#         # Law of Mass Action with gamma ratios
+#         eq1 = np.log(m_H) + np.log(m_F) - np.log(m_HF) - np.log(K1) + np.log(gr1)
+#         eq2 = np.log(m_HF) + np.log(m_F) - np.log(m_HF2) - np.log(K2) + np.log(gr2)
+#         eq3 = np.log(m_HF) + np.log(m_HF2) - np.log(m_H2F3) - np.log(K3) + np.log(gr3)
+        
+#         # Mass Balance (Fluorine)
+#         eq4 = (m_HF + m_F + 2*m_HF2 + 3*m_H2F3) - m_HF_init
+#         # Charge Balance
+#         eq5 = m_H - (m_F + m_HF2 + m_H2F3)
+        
+#         return [eq1, eq2, eq3, eq4, eq5]
+
+#     sol = root(residuals, initial_guess, method='lm')
+    
+#     if sol.success:
+#         m_final = np.exp(sol.x)
+#         return {
+#             'H2O': m_H2O_init,
+#             'HF': m_final[0], 
+#             'H+': m_final[1], 
+#             'F-': m_final[2], 
+#             'HF2-': m_final[3], 
+#             'H2F3-': m_final[4]
+#         }
+#     else:
+#         # Fallback to a simpler solver if LM fails
+#         sol = root(residuals, initial_guess, method='hybr')
+#         if sol.success:
+#             m_final = np.exp(sol.x)
+#             return {'H2O': m_H2O_init, 'HF': m_final[0], 'H+': m_final[1], 
+#                     'F-': m_final[2], 'HF2-': m_final[3], 'H2F3-': m_final[4]}
+#         raise ValueError("HF Speciation solver failed to converge.")
+
+import numpy as np
+from scipy.optimize import least_squares
+
+
+###############################################################################
+def calculate_hf_equilibrium(K_vals, m_HF_init, m_H2O_init):
+    K1, K2, K3 = K_vals
+
+    def residuals(log_m):
+        m = np.exp(log_m)
+        m_HF, m_H, m_F, m_HF2, m_H2F3 = m
+        gamma_ratio_1, gamma_ratio_2, gamma_ratio_3 = 1.0, 1.0, 1.0
+        eq1 = np.log(m_H) + np.log(m_F) - np.log(m_HF) - np.log(K1) + np.log(gamma_ratio_1)
+        eq2 = np.log(m_HF) + np.log(m_F) - np.log(m_HF2) - np.log(K2) + np.log(gamma_ratio_2)
+        eq3 = np.log(m_HF) + np.log(m_HF2) - np.log(m_H2F3) - np.log(K3) + np.log(gamma_ratio_3)
+        eq4 = (m_HF + m_F + 2*m_HF2 + 3*m_H2F3) - m_HF_init
+        eq5 = m_H - (m_F + m_HF2 + m_H2F3)
+        return [eq1, eq2, eq3, eq4, eq5]
+
+    # ← this was missing from my previous suggestion
+    initial_guess = np.log(np.array([
+        m_HF_init * 0.9,
+        m_HF_init * 0.05,
+        m_HF_init * 0.05,
+        m_HF_init * 0.001,
+        m_HF_init * 0.0001
+    ]) + 1e-15)
+
+    sol = root(residuals, initial_guess, method='lm')
+
+    if sol.success:
+        m_final = np.exp(sol.x)
+        return {
+            'H2O': m_H2O_init,
+            'HF':   m_final[0],
+            'H+':   m_final[1],
+            'F-':   m_final[2],
+            'HF2-': m_final[3],
+            'H2F3-':m_final[4]
+        }
+    else:
+        raise ValueError("HF speciation solver failed to converge.")

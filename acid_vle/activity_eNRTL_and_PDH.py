@@ -3,9 +3,9 @@ from scipy.optimize import minimize
 from activity_helper_functions import tau_ij, G_ij, ionic_strength, calculate_fused_salt_I0x
 from activity_PDH import ln_gamma_PDH_molecular, ln_gamma_PDH_ionic
 from properties import calculate_h2so4_density
-from properties import dielectric_mix, compute_Aj
-from properties import mol_weight_h2o, mol_weight_h2so4, mol_weight_H3O, mol_weight_HSO4, mol_weight_SO4, mol_weight_H5O2, mol_weight_SO3, mol_weight_H2S2O7
-from properties import dielectric_solvent_constant
+from activity_helper_functions import dielectric_mix_H2SO4, dielectric_mix_HF, compute_Aj
+from constants import mol_weight_h2o, mol_weight_h2so4, mol_weight_H3O, mol_weight_HSO4, mol_weight_SO4, mol_weight_H5O2, mol_weight_SO3, mol_weight_H2S2O7, mol_weight_hf, mol_weight_h_pos, mol_weight_f_neg, mol_weight_hf2, mol_weight_h2f3
+from constants import dielectric_solvent_constant_H2SO4, dielectric_solvent_constant_HF, species_H2SO4,species_HF
 from activity_eNRTL import calculate_activity_coefficients_eNRTL
 
 
@@ -21,7 +21,7 @@ from activity_eNRTL import calculate_activity_coefficients_eNRTL
 # 146.63982947   1.51412375 "
 # ==============================================================================
 def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt, 
-                                      born_scale = 170, mid_range_A=1):
+                                      born_scale = 100, mid_range_A=1, model = 'H2SO4'):
     """
     Calculates activity coefficients with optimized Born and Middle-Range terms.
     Includes smooth damping to prevent low-concentration artifacts.
@@ -32,11 +32,39 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
     # --- Standard Setup ---
     types_list = [params['types'][s] for s in species]
     charges = [params['charges'][s] for s in species]
-    tau_params = params['tau_params']
+    if model == 'H2SO4':
+        tau_params = params['tau_params_H2SO4']
+        species = species_H2SO4
+        # Dielectric & A_phi
+        M_array = np.array([mol_weight_h2o, mol_weight_h2so4, mol_weight_H3O, 
+                            mol_weight_HSO4, mol_weight_SO4, mol_weight_H5O2, 
+                            mol_weight_SO3, mol_weight_H2S2O7])    # Approximate V_mix for speed in optimization
+        dielectric_solvent = dielectric_solvent_constant_H2SO4
+        eps_mix = dielectric_mix_H2SO4(dielectric_solvent, T_system, M_array, x)
+
+    elif model == 'HF':
+        tau_params = params['tau_params_HF']
+        species = species_HF
+        # Array order strictly matches: ['H2O', 'HF', 'H+', 'F-', 'HF2-', 'H2F3-']
+        M_array= np.array([
+            mol_weight_h2o,    # 0: H2O
+            mol_weight_hf,     # 1: HF
+            mol_weight_h_pos,  # 2: H+
+            mol_weight_f_neg,  # 3: F-
+            mol_weight_hf2,    # 4: HF2-
+            mol_weight_h2f3    # 5: H2F3-
+        ])
+        dielectric_solvent = dielectric_solvent_constant_HF
+        eps_mix = dielectric_mix_HF(dielectric_solvent, T_system, M_array, x)
+
+    
+    charges_list = [params['charges'][s] for s in species]
+    types_list   = [params['types'][s] for s in species]
+
     alpha_ij_mat = params.get('alpha_ij', {})
 
     # 1. Short Range (eNRTL)
-    ln_gamma_lc = calculate_activity_coefficients_eNRTL(x, T_system, tau_params, alpha_ij_mat)
+    ln_gamma_lc = calculate_activity_coefficients_eNRTL(x, T_system,species, types_list, charges_list, tau_params, alpha_ij_mat)
 
     # 2. Ionic Strength & Props
     charges_vec = [params['charges'][s] for s in species]
@@ -48,13 +76,10 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
     mass_percent_val = wt
     sol_density = calculate_h2so4_density(mass_percent_val, T_system)
     
-    # Dielectric & A_phi
-    M_array = np.array([mol_weight_h2o, mol_weight_h2so4, mol_weight_H3O, 
-                            mol_weight_HSO4, mol_weight_SO4, mol_weight_H5O2, 
-                            mol_weight_SO3, mol_weight_H2S2O7])    # Approximate V_mix for speed in optimization
+    
     avg_molar_mass = np.sum(x * M_array)
     v_mix = avg_molar_mass / sol_density
-    eps_mix = dielectric_mix(dielectric_solvent_constant, T_system, M_array, x)
+    # eps_mix = dielectric_mix(dielectric_solvent, T_system, M_array, x)
     Aj = compute_Aj(T_system, v_mix, eps_mix)
 
     # --- DAMPING FACTOR ---
@@ -64,7 +89,7 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
     damping = 1.0 / (1.0 + np.exp(-0.2 * (wt - 40.0)))
 
     # 4. Born Correction (Optimized)
-    p_w = dielectric_solvent_constant["H2O"]
+    p_w = dielectric_solvent["H2O"]
     eps_water = p_w["A"] + p_w["B"] * ((1.0/T_system) - (1.0/p_w["C"]))
     
     ln_gamma_born = np.zeros(N)

@@ -1,36 +1,45 @@
 import numpy as np
 from activity_helper_functions import tau_ij, G_ij, ionic_strength, calculate_fused_salt_I0x
 
-def calculate_activity_coefficients_eNRTL(n_array, T, tau_params=None, alpha_params=None):
+def calculate_activity_coefficients_eNRTL(n_array, T, species, types_list, charges_list, tau_params=None, alpha_params=None):
     """
-    Calculate activity coefficients using corrected eNRTL.
+    Calculate activity coefficients using corrected eNRTL for ANY electrolyte system.
     
-    Input: n_array = [n_H2O, n_H2SO4, n_H3O, n_HSO4, n_SO4, n_H5O2, n_SO3, n_H2S2O7]
-    Output: gamma_array (same order)
+    Inputs:
+      n_array: Array of mole amounts (or fractions) matching the order of 'species'.
+      T: Temperature in Kelvin.
+      species: List of strings, e.g., ['H2O', 'HF', 'H+', 'F-', ...]
+      types_list: List of strings ('m' for molecule, 'c' for cation, 'a' for anion).
+      charges_list: List of integers (e.g., 0, 1, -1, -2).
+      tau_params: Dictionary of interaction parameters.
+      alpha_params: Dictionary of non-randomness factors (defaults to 0.2).
+      
+    Output: 
+      ln_gamma_lc: Array of natural log of short-range activity coefficients.
     """
-    species = ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7']
-    types_list = ['m', 'm', 'c', 'a', 'a', 'c', 'm', 'm']
-    charges_list = [0, 0, 1, -1, -2, 1, 0, 0]
+    # 1. Dynamically determine system size and component indices
+    N = len(species)
+    molecule_idx = [i for i, t in enumerate(types_list) if t == 'm']
+    cation_idx   = [i for i, t in enumerate(types_list) if t == 'c']
+    anion_idx    = [i for i, t in enumerate(types_list) if t == 'a']
     
-    molecule_idx = [0, 1, 6, 7]
-    cation_idx = [2, 5]
-    anion_idx = [3, 4]
-    
-    # Convert to mole fractions
+    # 2. Convert to mole fractions
     n_total = np.sum(n_array)
-    # if n_total < 1e-50:
-    #     return np.ones(8)
-    
+    # Prevent division by zero for empty systems
+    if n_total < 1e-50:
+        return np.zeros(N)
     x = n_array / n_total
-    
-    # Effective mole fractions
-    N = 8
+   
+    # 3. Effective mole fractions (Charge-weighted)
     C = np.array([abs(charges_list[k]) if types_list[k] in ('c','a') else 1.0 for k in range(N)])
     Xraw = C * x
     Xsum = Xraw.sum()
     X = Xraw / (Xsum if Xsum > 0 else 1.0)
     
-    # Calculate tau and G matrices
+    # 4. Calculate tau and G matrices
+    if alpha_params is None:
+        alpha_params = {}
+        
     tau_mat = np.zeros((N, N))
     G = np.ones((N, N))
     
@@ -46,7 +55,7 @@ def calculate_activity_coefficients_eNRTL(n_array, T, tau_params=None, alpha_par
     
     ln_gamma_lc = np.zeros(N)
     
-    # Molecules
+    # 5. Molecules Loop
     for m in molecule_idx:
         S_m = (X * G[:, m]).sum()
         N_m = (X * G[:, m] * tau_mat[:, m]).sum()
@@ -79,7 +88,7 @@ def calculate_activity_coefficients_eNRTL(n_array, T, tau_params=None, alpha_par
         
         ln_gamma_lc[m] = term1 + term2 + term3 + term4
     
-    # Cations
+    # 6. Cations Loop
     for c in cation_idx:
         zc = abs(charges_list[c])
         term1 = 0.0
@@ -106,7 +115,7 @@ def calculate_activity_coefficients_eNRTL(n_array, T, tau_params=None, alpha_par
         
         ln_gamma_lc[c] = (term1 + term2 + term3) / zc if zc > 0 else 0.0
     
-    # Anions
+    # 7. Anions Loop
     for a in anion_idx:
         za = abs(charges_list[a])
         term1 = 0.0
@@ -133,31 +142,4 @@ def calculate_activity_coefficients_eNRTL(n_array, T, tau_params=None, alpha_par
         
         ln_gamma_lc[a] = (term1 + term2 + term3) / za if za > 0 else 0.0
     
-    # Return gamma (not ln_gamma)
     return ln_gamma_lc
-
-# ============================================================================
-# TAU PARAMETERS FROM TABLE 9
-# ============================================================================
-
-# tau_params = {
-#     ('SO3', 'H2SO4'): (1.949, -533.53, 0.0),
-#     ('H2SO4', 'SO3'): (4.173, -1813.85, 0.0),
-#     ('H2O', 'H3O+'): (6.88, 1478.7, -7.954),
-#     ('H2O', 'HSO4-'): (6.88, 1478.7, -7.954),
-#     ('H3O+', 'H2O'): (-4.03, -521.03, 3.493),
-#     ('HSO4-', 'H2O'): (-4.03, -521.03, 3.493),
-#     ('H2O', 'H5O2+'): (3.494, -0.403, -0.310),
-#     ('H2O', 'SO4--'): (3.494, -0.403, -0.310),
-#     ('H5O2+', 'H2O'): (-2.442, 3.203, 0.673),
-#     ('SO4--', 'H2O'): (-2.442, 3.203, 0.673),
-#     ('H2SO4', 'H3O+'): (3.978, 1100.60, -0.062),
-#     ('H2SO4', 'HSO4-'): (3.978, 1100.60, -0.062),
-#     ('H3O+', 'H2SO4'): (-2.541, -300.97, 0.513),
-#     ('HSO4-', 'H2SO4'): (-2.541, -300.97, 0.513),
-# }
-
-# alpha_params = {k: 0.2 for k in tau_params.keys()}
-# alpha_params[('SO3', 'H2SO4')] = 0.3
-# alpha_params[('H2SO4', 'SO3')] = 0.3
-

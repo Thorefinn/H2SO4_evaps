@@ -8,9 +8,11 @@
 #               reaction_component['SO3'],
 #               reaction_component['H2S2O7']])  # mole fractions
 
+
+######### TAU ######################################
 # tau_params and alpha_params transcribed from Table 9 (Que et al., Table 9)
 # Each entry: ('component_i', 'component_j') : (tau1_ij, tau2_ij, tau3_ij)
-tau_params = {
+tau_params_H2SO4 = {
     # Molecule-Molecule
     ('SO3', 'H2SO4'): (1.949, -533.53, 0.0),
     ('H2SO4', 'SO3'): (4.173, -1813.85, 0.0),
@@ -50,6 +52,40 @@ tau_params = {
     ('SO4--', 'HSO4-'): (-2.465, 0.0, 0.0),
 }
 
+
+# Format for tau_ij function: (C1 = τ0 - τh/T0, C2 = τh, C3 = τc)
+# T0 = 298.15 K
+tau_params_HF = {
+    # Molecule–molecule
+    ('H2O', 'HF'): (-6.857,  -40.428,   2.939),   # was (+6.9923, ...) — sign + formula wrong
+    ('HF',  'H2O'): ( 2.536, -1221.68,  -9.716),   # was (-1.5609, ...) — formula wrong
+
+    # ca1 = H+:F-  (was using ca2 values!)
+    ('H2O',   'H+,F-'): ( 3.602,  994.94,  18.021),
+    ('H+,F-', 'H2O'):   (-3.631, -283.36,  21.764),
+    ('HF',    'H+,F-'): ( 0.0,     0.0,     0.0),    # paper: zero
+    ('H+,F-', 'HF'):    ( 0.0,     0.0,     0.0),
+
+    # ca2 = H+:(HF2-, H2F3-)  (C1 fixed; C2, C3 were already correct)
+    ('H2O',     'H+,HF2-'): ( 5.119,  825.73, -31.823),  # was 7.8886
+    ('H+,HF2-', 'H2O'):     (-3.125, -447.76,   3.686),  # was -4.6267
+    ('HF',      'H+,HF2-'): ( 0.0,     0.0,     0.0),
+    ('H+,HF2-', 'HF'):      ( 0.0,     0.0,     0.0),
+
+    ('H2O',      'H+,H2F3-'): ( 5.119,  825.73, -31.823),
+    ('H+,H2F3-', 'H2O'):      (-3.125, -447.76,   3.686),
+    ('HF',       'H+,H2F3-'): ( 0.0,    0.0,     0.0),
+    ('H+,H2F3-', 'HF'):       ( 0.0,    0.0,     0.0),
+}
+
+
+
+
+
+###################### ALPHA ##################################
+
+
+
 # alpha (nonrandomness) values from the same table
 alpha_params = {
     ('SO3',     'H2SO4') : 0.30,
@@ -85,35 +121,52 @@ alpha_params = {
     ('H3O+',    'HSO4-') : 0.20,
 }
 
-types = {
-    'H2O':   'm',
-    'H2SO4': 'm',
-    'H3O+':  'c',
-    'HSO4-': 'a',
-    'SO4--': 'a',
-    'H5O2+': 'c',
-    'SO3':   'm',
-    'H2S2O7':'m'
+# types = {
+#     'H2O':   'm',
+#     'H2SO4': 'm',
+#     'H3O+':  'c',
+#     'HSO4-': 'a',
+#     'SO4--': 'a',
+#     'H5O2+': 'c',
+#     'SO3':   'm',
+#     'H2S2O7':'m'
+# }
+
+# charges = {
+#     'H2O':    0,
+#     'H2SO4':  0,
+#     'H3O+':  +1,
+#     'HSO4-': -1,
+#     'SO4--': -2,
+#     'H5O2+': +1,
+#     'SO3':    0,
+#     'H2S2O7': 0
+# }
+
+# Master Types Dictionary ('m' = molecule, 'c' = cation, 'a' = anion)
+master_types = {
+    # H2SO4 System
+    'H2O': 'm', 'H2SO4': 'm', 'H3O+': 'c', 'HSO4-': 'a', 'SO4--': 'a', 'H5O2+': 'c', 'SO3': 'm', 'H2S2O7': 'm',
+    # HF System (Notice H2O is already defined above, so no need to duplicate)
+    'HF': 'm', 'H+': 'c', 'F-': 'a', 'HF2-': 'a', 'H2F3-': 'a'
 }
 
-charges = {
-    'H2O':    0,
-    'H2SO4':  0,
-    'H3O+':  +1,
-    'HSO4-': -1,
-    'SO4--': -2,
-    'H5O2+': +1,
-    'SO3':    0,
-    'H2S2O7': 0
+# Master Charges Dictionary
+master_charges = {
+    # H2SO4 System
+    'H2O': 0, 'H2SO4': 0, 'H3O+': 1, 'HSO4-': -1, 'SO4--': -2, 'H5O2+': 1, 'SO3': 0, 'H2S2O7': 0,
+    # HF System
+    'HF': 0, 'H+': 1, 'F-': -1, 'HF2-': -1, 'H2F3-': -1
 }
 
 params = {
 #   'types': {'H2O':'m','H2SO4':'m','H3O+':'c','HSO4-':'a','SO4--':'a','H5O2+':'c','SO3':'m','H2S2O7':'m'},
 #   'charges': {'H2O':0,'H2SO4':0,'H3O+':+1,'HSO4-':-1,'SO4--':-2,'H5O2+':+1,'SO3':0,'H2S2O7':0},
-  'charges' : charges,  # the dict above
-  'types'   : types,
+  'charges' : master_charges,  # the dict above
+  'types'   : master_types,
 
-  'tau_params': tau_params,  # fill from Table 9
+  'tau_params_H2SO4': tau_params_H2SO4,  # fill from Table 9
+  'tau_params_HF': tau_params_HF,
   'alpha_ij': alpha_params,                # or provide pairwise Rij
   'aij': alpha_params,      # non_randomnes factor
   'nonrandomness': 0.3,

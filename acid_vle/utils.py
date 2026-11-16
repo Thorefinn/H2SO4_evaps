@@ -1,6 +1,6 @@
 import numpy as np
-from acid_vle.properties import calculate_h2so4_density
-from acid_vle.properties import mol_weight_h2o, mol_weight_h2so4
+from properties import calculate_h2so4_density
+from properties import MW_H2SO4, MW_H2O
 
 
 
@@ -25,8 +25,8 @@ def h2so4_mole_fraction(mass_percent:float, T_system:float)-> dict:
     # for k, v in enumerate(**kargs):
    
     # Constants
-    M_H2SO4 = mol_weight_h2so4   # kg/mol
-    M_H2O   = mol_weight_h2o    # kg/mol
+    M_H2SO4 = MW_H2SO4   # kg/mol
+    M_H2O   = MW_H2O    # kg/mol
 
     ## Mass fractions
     w_h2so4 = mass_percent / 100.0
@@ -36,8 +36,6 @@ def h2so4_mole_fraction(mass_percent:float, T_system:float)-> dict:
 
     # Density of H2SO4 
     density_sol = calculate_h2so4_density(mass_percent, T_system) # kg/m3 
-    # print( type(density_sol), type(volume_m3)  )
-    # print(density_sol*volume_m3  )
     mass_sol = density_sol * volume_m3 # kg 
     
     mass_h2SO4 = mass_sol * (w_h2so4)
@@ -46,8 +44,8 @@ def h2so4_mole_fraction(mass_percent:float, T_system:float)-> dict:
 
 
     # Absolute moles of H2O
-    n_h2o = mass_h2o / mol_weight_h2o
-    n_h2so4 = mass_h2SO4 / mol_weight_h2so4
+    n_h2o = mass_h2o / MW_H2O
+    n_h2so4 = mass_h2SO4 / MW_H2SO4
 
     # Total moles and mole fractions
     total_moles = n_h2so4 + n_h2o

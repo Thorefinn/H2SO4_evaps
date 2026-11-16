@@ -108,15 +108,15 @@ def calculate_h2so4_density(wt_percent, temperature_kelvin):
     return round(dens_interp * 1000, 4)
 
 
-# Example usage
-print("Test cases:")
-print(f"0 wt% at 298.15 K (25°C): {calculate_h2so4_density(0, 298.15)} kg/m³")
-print(f"50 wt% at 323.15 K (50°C): {calculate_h2so4_density(30, 373.15)} kg/m³")
-print(f"80 wt% at 373.15 K (100°C): {calculate_h2so4_density(85, 353.15)} kg/m³")
-print(f"10 wt% at 273.15 K (0°C): {calculate_h2so4_density(10, 273.15)} kg/m³")
-print(f"30 wt% at 250 K (-23°C, extrapolated): {calculate_h2so4_density(30, 373.15)} kg/m³")
-print(f"30 wt% at 250 K (-23°C, extrapolated): {calculate_h2so4_density(35, 390.15)} kg/m³")
-print(f"60 wt% at 400 K (127°C, extrapolated): {calculate_h2so4_density(60, 350)} kg/m³")
+# # Example usage
+# print("Test cases:")
+# print(f"0 wt% at 298.15 K (25°C): {calculate_h2so4_density(0, 298.15)} kg/m³")
+# print(f"50 wt% at 323.15 K (50°C): {calculate_h2so4_density(30, 373.15)} kg/m³")
+# print(f"80 wt% at 373.15 K (100°C): {calculate_h2so4_density(85, 353.15)} kg/m³")
+# print(f"10 wt% at 273.15 K (0°C): {calculate_h2so4_density(10, 273.15)} kg/m³")
+# print(f"30 wt% at 250 K (-23°C, extrapolated): {calculate_h2so4_density(30, 373.15)} kg/m³")
+# print(f"30 wt% at 250 K (-23°C, extrapolated): {calculate_h2so4_density(35, 390.15)} kg/m³")
+# print(f"60 wt% at 400 K (127°C, extrapolated): {calculate_h2so4_density(60, 350)} kg/m³")
 
 
 
@@ -298,6 +298,36 @@ def calculate_partial_fugacity_coeffs(T, P, y, Tc_list = Tc, Pc_list = Pc, omega
         
     return phi
 
+
+
+def get_psat_hf(T_system):
+    """
+    Calculates the saturation vapor pressure of pure Hydrogen Fluoride (HF)
+    using the standard NIST Antoine equation.
+    
+    Args:
+        T_system (float): Temperature in Kelvin.
+        
+    Returns:
+        float: Saturation vapor pressure in Pascals (Pa).
+    """
+    # NIST Antoine coefficients for HF (Liquid phase)
+    # Formula: log10(P_bar) = A - (B / (T + C))
+    A = 4.20228
+    B = 1048.97
+    C = -25.109  # Note: NIST uses T + C, where C is negative here
+    
+    # Calculate log10(Pressure in bar)
+    log10_P_bar = A - (B / (T_system + C))
+    
+    # Convert log10(bar) to pure bar
+    P_bar = 10 ** log10_P_bar
+    
+    # Convert bar to Pascals (1 bar = 100,000 Pa)
+    P_pa = P_bar * 100000.0
+    
+    return P_pa
+
 # --- Example Usage with Data from Image ---
 
 # 1. Component Data (H2SO4, H2O)
@@ -316,11 +346,11 @@ y_gas = [0.00005, 0.99995]
 # 5. Calculation
 phi = calculate_partial_fugacity_coeffs(T_sys, P_sys, y_gas)
 
-print(f"Conditions: T={T_sys} K, P={P_sys} Pa")
-print(f"Gas Composition: y_H2SO4={y_gas[0]}, y_H2O={y_gas[1]}")
-print("-" * 30)
-print(f"phi_H2SO4: {phi[0]:.4f}")
-print(f"phi_H2O:   {phi[1]:.4f}")
-print("-" * 30)
-print(f"Fugacity f_H2SO4 = y * phi * P = {y_gas[0] * phi[0] * P_sys:.4e} Pa")
-print(f"Fugacity f_H2O   = y * phi * P = {y_gas[1] * phi[1] * P_sys:.4e} Pa")
+# print(f"Conditions: T={T_sys} K, P={P_sys} Pa")
+# print(f"Gas Composition: y_H2SO4={y_gas[0]}, y_H2O={y_gas[1]}")
+# print("-" * 30)
+# print(f"phi_H2SO4: {phi[0]:.4f}")
+# print(f"phi_H2O:   {phi[1]:.4f}")
+# print("-" * 30)
+# print(f"Fugacity f_H2SO4 = y * phi * P = {y_gas[0] * phi[0] * P_sys:.4e} Pa")
+# print(f"Fugacity f_H2O   = y * phi * P = {y_gas[1] * phi[1] * P_sys:.4e} Pa")

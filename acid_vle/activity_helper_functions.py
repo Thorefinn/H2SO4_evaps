@@ -2,7 +2,7 @@ import numpy as np
 ################################### SHort interaction parameters
 # Equation for the tau_ij and G_ij Gibbs energy_short range
 
-def tau_ij(tau_params, i, j, T, Tref=298.15, fallback='reverse'):
+def tau_ij(tau_params, i, j, T, Tref=298.15, fallback='zero'):
     key = (i, j)
     if key in tau_params:
         tau1, tau2, tau3 = tau_params[key]
@@ -48,7 +48,6 @@ def calculate_fused_salt_I0x(x, charges, types, species):
     
     for i, (spec, xi) in enumerate(zip(species, x)):
         if types[i] in ('c', 'a'):  # Already ionic
-            print("spec", spec)
             zi = abs(charges[spec])
             weighted_charge_sum += zi**2 * xi
             total_ionic_moles += xi
@@ -102,7 +101,7 @@ def calculate_fused_salt_I0x(x, charges, types, species):
     
 #     return eps_mix
 
-def dielectric_mix(dielectric_dict, T_system, M_array, x_array):
+def dielectric_mix_H2SO4(dielectric_dict, T_system, M_array, x_array):
     """
     Calculate mixed-solvent dielectric constant using the Que et al. (2011) mixing rule.
     Eq. 13: eps_mix = sum(x_i * M_i * eps_i) / sum(x_i * M_i)
@@ -149,6 +148,43 @@ def dielectric_mix(dielectric_dict, T_system, M_array, x_array):
           (x_H2S2O7 * M_H2S2O7)
           
     if den < 1e-20: return 78.54 # Fallback to water
+    
+    return num / den
+
+def dielectric_mix_HF(dielectric_dict, T_system, M_array, x_array):
+    """
+    Calculate mixed-solvent dielectric constant using the mass-fraction weighted rule.
+    Eq: eps_mix = sum(x_i * M_i * eps_i) / sum(x_i * M_i)
+    """
+    # species_HF = ['H2O', 'HF', 'H+', 'F-', 'HF2-', 'H2F3-']
+    # Solvents are only index 0 (H2O) and index 1 (HF)
+    
+    # Extract mole fractions for the solvents
+    x_H2O = x_array[0]
+    x_HF  = x_array[1]
+    
+    # Extract Molar Masses
+    M_H2O = M_array[0]
+    M_HF  = M_array[1]
+    
+    # Helper to calc pure epsilon(T)
+    def get_eps(comp, T):
+        p = dielectric_dict[comp]
+        return p['A'] + p['B'] * ((1.0 / T) - (1.0 / p['C']))
+
+    # Calculate pure solvent dielectric constants at T_system
+    eps_H2O = get_eps("H2O", T_system)
+    eps_HF  = get_eps("HF", T_system)
+    
+    # Mixing Rule (Mass-fraction weighted dielectric constant)
+    # Numerator
+    num = (x_H2O * M_H2O * eps_H2O) + (x_HF * M_HF * eps_HF)
+          
+    # Denominator (Total Mass of Solvents)
+    den = (x_H2O * M_H2O) + (x_HF * M_HF)
+          
+    if den < 1e-20: 
+        return eps_H2O # Fallback to pure water if solvent mass approaches zero
     
     return num / den
 

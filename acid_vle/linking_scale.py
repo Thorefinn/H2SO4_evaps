@@ -39,7 +39,6 @@ def linking_scale(mass_percentage_H2SO4, T_system, P_system, diameter, mass_frac
         gas_mole_frac_H2SO4 = sol_equi[1][0]
         gas_mole_frac_H2O = sol_equi[1][1]
         density = sol_equi[2]
-        # print("density",  density, mass_percentage_H2SO4)
 
         # calculate the mass transfer coefficient 
         # TODO: impliment the proper MTC for the spinning wafer
@@ -47,7 +46,6 @@ def linking_scale(mass_percentage_H2SO4, T_system, P_system, diameter, mass_frac
 
         mtc_H2O = mass_transfer_coefficient(density , rpm , diameter , 1, T_system, P_system)#, mode = "Turb spin") 
         mtc_H2SO4 = mass_transfer_coefficient(density , rpm , diameter , 1, T_system, P_system)#, mode = "Turb spin")
-        # print("MTC",mtc_H2O) 
         
 
         # calculate the gas water composition which is less than the liquid composition needed for chemical potential and mass transfer from liq to gas
@@ -60,8 +58,7 @@ def linking_scale(mass_percentage_H2SO4, T_system, P_system, diameter, mass_frac
             
         else:
 
-            # print("gas equilibrium mole frac", gas_mole_frac_H2O, gas_mole_frac_H2SO4)
-            # print("gas mole frac bulk", gas_bulk_mole_frac_H2O, gass_bulk_mole_frac_H2SO4)
+           
             mole_flux_H2O =   mtc_H2O * P_system/(R * T_air) * (gas_mole_frac_H2O-  gas_bulk_mole_frac_H2O )
             mole_flux_H2SO4 =   mtc_H2SO4 * P_system/(R * T_air) * ( gas_mole_frac_H2SO4 - gass_bulk_mole_frac_H2SO4 )
 
@@ -85,14 +82,12 @@ def linking_scale(mass_percentage_H2SO4, T_system, P_system, diameter, mass_frac
             x_liquid_H2O_plot.append(mole_frac_update_H2O)
             x_liquid_H2SO4_plot.append(mole_frac_update_H2SO4)
             time += dt
-            # print("time", time)
-            # print("mole_frac_update_H2SO4, mole_frac_update_H2O", mole_frac_update_H2SO4, mole_frac_update_H2O)
+           
             # Final mass of the H2O and H2SO4
             mass_h2so4 = mole_update_H2SO4 * mol_weight_h2so4
             mass_h2o = mole_update_H2O * mol_weight_h2o
 
             mass_percentage_H2SO4 = (mass_h2so4 / (mass_h2so4 + mass_h2o)) * 100
-            print("Mass percentage = ", mass_percentage_H2SO4)
             mass_percentage_plot.append(mass_percentage_H2SO4)
 
 

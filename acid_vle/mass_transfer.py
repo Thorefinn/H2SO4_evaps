@@ -50,7 +50,6 @@ def mass_transfer_coefficient(density , rpm , diameter , viscosity , T_air, P_ai
     y = np.array([ y_air, y_H2SO4, y_H2O])  # [H2SO4, air, H2O]
 
     d_i_gas = Dif_imix( y,T_air,P_air)[2] # last component is H2O from the D_ij function 
-    # print("diffusivity", Dif_imix( y,T_air,P_air))
     
     # TODO: chech the correlation from perrys on reference turbulent 55, 138 p 241
     # laminar is 138.p240 101.p60 138.p240 perrys 

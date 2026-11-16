@@ -19,6 +19,14 @@ mol_weight_H2S2O7 =	178.142 / 1000 # kg/ mol
 mol_H2SO4 = 17.9/ 1000 # mol
 
 
+# properties 'H2O':'m', 'HF':'m', 'H+':'c', 'F-':'a', 'HF2-':'a', 'H2F3-':'a'
+mol_weight_h2o   = 18.015 / 1000 # kg/mol
+mol_weight_hf    = 20.006 / 1000 # kg/mol
+mol_weight_h_pos = 1.008  / 1000 # kg/mol (H+)
+mol_weight_f_neg = 18.998 / 1000 # kg/mol (F-)
+mol_weight_hf2   = 39.004 / 1000 # kg/mol (HF2-)
+mol_weight_h2f3  = 59.010 / 1000 # kg/mol (H2F3-)
+
 # Critical property data for H2SO4, SO3, H2O
 comp_data = {
     "H2SO4": {
@@ -35,6 +43,11 @@ comp_data = {
         "Tc": 647.13,         # K
         "Pc": 220.55e5,      # Pa 
         "omega": 0.344
+    },
+    "HF": {
+        "Tc": 461.15,         # K
+        "Pc": 64.85e5,      # Pa 
+        "omega": 0.383
     }
 }
 
@@ -43,7 +56,8 @@ comp_data = {
 components = ["H2SO4", "H2O"]
 num_components = len(components)
 
-species = ['H2O','H2SO4','H3O+','HSO4-','SO4--','H5O2+','SO3','H2S2O7']
+species_H2SO4 = ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7']
+species_HF    = ['H2O', 'HF', 'H+', 'F-', 'HF2-', 'H2F3-']
 
 # Reaction equilibrium constant parameters
 A = np.array([-3.898, -5.393, -1.741, -12.29, -6.307])
@@ -58,6 +72,52 @@ omega = [0.494, 0.345]      # -
 kij = np.zeros((2,2))
 kij[0,1] = 0.0188  # H2SO4-H2O
 kij[1,0] = 0.0188  # H2O-H2SO4
+
+
+# Updated Dielectric Constants (Que et al., 2011 / OLI Systems standard)
+dielectric_solvent_constant_H2SO4 = {
+    "H2O": {
+        "A": 78.54,           # Standard water params (Uematsu & Franck)
+        "B": 31989.4,         
+        "C": 298.15
+    },
+    "H2SO4": {
+        # High dielectric constant due to polarity/H-bonding
+        "A": 101.0,           
+        "B": 0.0,             # Assumed T-independent in this model
+        "C": 298.15
+    },
+    "SO3": {
+        # Non-polar molecule
+        "A": 3.11,           
+        "B": 0.0,        
+        "C": 298.15
+    },
+    "H2S2O7": {
+        # Assumed similar to H2SO4 for lack of data
+        "A": 101.0,           
+        "B": 0.0,        
+        "C": 298.15
+    }
+}
+
+
+
+# Dielectric Constants for the HF-H2O system
+dielectric_solvent_constant_HF = {
+    "H2O": {
+        "A": 78.54,           # Standard water params
+        "B": 31989.4,         
+        "C": 298.15
+    },
+    "HF": {
+        # Liquid HF has a high dielectric constant (~83.6 at 273.15 K)
+        # B is assumed 0.0 unless you have specific T-dependent data for HF
+        "A": 83.6,           
+        "B": 0.0,             
+        "C": 273.15
+    }
+}
 
 #####################################################################################
 
