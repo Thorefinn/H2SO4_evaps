@@ -99,7 +99,7 @@ def calculate_sulfuric_equilibrium(K_vals, n_H2SO4_init, n_H2O_init, gamma_array
 
     # 2. Define the System of Equations
     def residuals(log_n):
-        log_n_clipped = np.clip(log_n, -80.0, 20.0)
+        log_n_clipped = np.clip(log_n, -140.0, 20.0)
         n = np.exp(log_n_clipped)
         n_total = np.sum(n)
         log_x = log_n_clipped - np.log(n_total)
@@ -124,42 +124,46 @@ def calculate_sulfuric_equilibrium(K_vals, n_H2SO4_init, n_H2O_init, gamma_array
         # R5: SO3 + H2SO4 <-> H2S2O7
         eq5 = la[7] - la[6] - la[1] - np.log(K_vals[4])
 
-        # --- Conservation Laws (Linear Form) ---
+        # --- Conservation Laws (Normalized Linear Form) ---
         calc_S = n[1] + n[3] + n[4] + n[6] + 2.0 * n[7]
-        eq_S = calc_S - target_S
+        eq_S = (calc_S - target_S) / max(target_S, 1e-30)
 
         calc_H = 2.0 * n[0] + 2.0 * n[1] + 3.0 * n[2] + n[3] + 5.0 * n[5] + 2.0 * n[7]
-        eq_H = calc_H - target_H
+        eq_H = (calc_H - target_H) / max(target_H, 1e-30)
 
         calc_charge = (n[2] + n[5]) - (n[3] + 2.0 * n[4])
-        eq_C = calc_charge
+        eq_C = calc_charge / max(target_S, 1e-30)
 
         return [eq1, eq2, eq3, eq4, eq5, eq_S, eq_H, eq_C]
 
-    # 3. Solve with physically informed initial guess
+    # 3. Solve with physically consistent equilibrium initial guess
+    n0_w = max(n_water - min(n_acid, n_water) * 0.9, 1e-6)
+    n0_h3o = max(min(n_acid, n_water) * 0.9, 1e-12)
+    n0_hso4 = n0_h3o * 0.5
+    n0_so4 = n0_h3o * 0.25
+    n0_h5o2 = max(n0_h3o * K_vals[2] * n0_w, 1e-15)
+    if n_acid > 0.5:
+        n0_h2so4 = max(n_acid - n0_h3o, 1e-6)
+    else:
+        n0_h2so4 = max((n0_h3o * n0_hso4) / max(K_vals[0] * n0_w, 1e-30), 1e-25)
+    n0_so3 = max(n0_h2so4 / max(K_vals[3] * n0_w, 1e-30), 1e-45)
+    n0_h2s2o7 = max(K_vals[4] * n0_so3 * n0_h2so4, 1e-50)
     initial_guess = np.log(np.array([
-        max(n_water, 1e-6),
-        max(n_acid * 0.2, 1e-6),
-        max(min(n_acid, n_water) * 0.5, 1e-6),
-        max(min(n_acid, n_water) * 0.4, 1e-6),
-        max(min(n_acid, n_water) * 0.05, 1e-7),
-        max(min(n_acid, n_water) * 0.05, 1e-7),
-        1e-9,
-        1e-9
+        n0_w, n0_h2so4, n0_h3o, n0_hso4, n0_so4, n0_h5o2, n0_so3, n0_h2s2o7
     ]))
 
-    sol = root(residuals, initial_guess, method='lm')
+    sol = root(residuals, initial_guess, method='hybr')
+    if not sol.success or np.max(np.abs(residuals(sol.x))) > 1e-5:
+        sol_lm = root(residuals, initial_guess, method='lm')
+        if np.max(np.abs(residuals(sol_lm.x))) < np.max(np.abs(residuals(sol.x))):
+            sol = sol_lm
     if not sol.success or np.max(np.abs(residuals(sol.x))) > 1e-4:
         sol_fallback = root(residuals, np.full(8, -5.0), method='lm')
         if np.max(np.abs(residuals(sol_fallback.x))) < np.max(np.abs(residuals(sol.x))):
             sol = sol_fallback
-    if not sol.success or np.max(np.abs(residuals(sol.x))) > 1e-4:
-        sol_hybr = root(residuals, initial_guess, method='hybr')
-        if np.max(np.abs(residuals(sol_hybr.x))) < np.max(np.abs(residuals(sol.x))):
-            sol = sol_hybr
 
     # 4. Format Output
-    n_final = np.exp(np.clip(sol.x, -80.0, 20.0))
+    n_final = np.exp(np.clip(sol.x, -120.0, 20.0))
     x_final = n_final / np.sum(n_final)
 
     species_out = {

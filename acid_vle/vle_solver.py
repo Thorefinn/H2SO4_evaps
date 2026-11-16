@@ -416,7 +416,7 @@ def generate_Txy_diagram(P_system, num_x_len, model='H2SO4'):
 
 
 if __name__ == '__main__':
-    model_name = 'H2SO4'  # Change to 'HF' for HF-H2O system
+    model_name = 'HF'  # Change to 'HF' for HF-H2O system
     T, x, y, cx, cy = generate_Txy_diagram(100000, 100, model=model_name)
     plt.figure(figsize=(8, 6))
     plt.plot(cx * 100, T - 273.15, 'b-', label='Bubble Point (Liquid)')

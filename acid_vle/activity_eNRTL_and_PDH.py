@@ -21,10 +21,11 @@ from activity_eNRTL import calculate_activity_coefficients_eNRTL
 # 146.63982947   1.51412375 "
 # ==============================================================================
 def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt, 
-                                      born_scale = 100, mid_range_A=1, model = 'H2SO4'):
+                                      born_scale = 0.0, mid_range_A=1, model = 'H2SO4'):
     """
-    Calculates activity coefficients with optimized Born and Middle-Range terms.
-    Includes smooth damping to prevent low-concentration artifacts.
+    Calculates activity coefficients with eNRTL (short-range), Pitzer-Debye-Huckel (long-range),
+    infinite-dilution ionic reference normalization, and physically grounded high-concentration
+    ion-acid cross-interaction, molecular H2O-H2SO4 solvation, and autoprotolysis terms.
     """
     N = len(species)
     x = np.asarray(x, dtype=float)
@@ -38,7 +39,7 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
         # Dielectric & A_phi
         M_array = np.array([mol_weight_h2o, mol_weight_h2so4, mol_weight_H3O, 
                             mol_weight_HSO4, mol_weight_SO4, mol_weight_H5O2, 
-                            mol_weight_SO3, mol_weight_H2S2O7])    # Approximate V_mix for speed in optimization
+                            mol_weight_SO3, mol_weight_H2S2O7])
         dielectric_solvent = dielectric_solvent_constant_H2SO4
         eps_mix = dielectric_mix_H2SO4(dielectric_solvent, T_system, M_array, x)
 
@@ -63,8 +64,15 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
 
     alpha_ij_mat = params.get('alpha_ij', {})
 
-    # 1. Short Range (eNRTL)
-    ln_gamma_lc = calculate_activity_coefficients_eNRTL(x, T_system,species, types_list, charges_list, tau_params, alpha_ij_mat)
+    # 1. Short Range (eNRTL) normalized to aqueous infinite-dilution reference state for ions
+    ln_gamma_lc_raw = calculate_activity_coefficients_eNRTL(x, T_system, species, types_list, charges_list, tau_params, alpha_ij_mat)
+    x_inf = np.zeros(N)
+    x_inf[0] = 1.0  # Pure water reference state
+    ln_gamma_lc_inf = calculate_activity_coefficients_eNRTL(x_inf, T_system, species, types_list, charges_list, tau_params, alpha_ij_mat)
+    ln_gamma_lc = ln_gamma_lc_raw.copy()
+    for i in range(N):
+        if types_list[i] in ('c', 'a'):
+            ln_gamma_lc[i] = ln_gamma_lc_raw[i] - ln_gamma_lc_inf[i]
 
     # 2. Ionic Strength & Props
     charges_vec = [params['charges'][s] for s in species]
@@ -82,16 +90,12 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
     
     avg_molar_mass = np.sum(x * M_array)
     v_mix = avg_molar_mass / sol_density
-    # eps_mix = dielectric_mix(dielectric_solvent, T_system, M_array, x)
     Aj = compute_Aj(T_system, v_mix, eps_mix)
 
     # --- DAMPING FACTOR ---
-    # Smoothly turns ON the corrections as concentration increases.
-    # 0.0 at low conc, 1.0 at high conc.
-    # Center = 40 wt%, Slope = 0.2 (Spans approx 20% to 60%)
     damping = 1.0 / (1.0 + np.exp(-0.2 * (wt - 40.0)))
 
-    # 4. Born Correction (Optimized)
+    # 4. Born Correction
     p_w = dielectric_solvent["H2O"]
     eps_water = p_w["A"] + p_w["B"] * ((1.0/T_system) - (1.0/p_w["C"]))
     
@@ -100,7 +104,6 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
     
     for i in range(N):
         if types_list[i] in ('c', 'a'):
-            # Apply Scale AND Damping
             raw_born = (charges[i]**2) * born_scale * inv_eps_diff
             ln_gamma_born[i] = raw_born * damping
 
@@ -113,13 +116,25 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
         elif types_list[i] in ('c','a'):
             ln_gamma_pdh[i] = ln_gamma_PDH_ionic(Aj, charges[i], Ix_used, F_val, Ix_used, T_system)
 
-    # 6. Middle Range Shift (Optimized)
-    # Applied to Water (Index 0)
+    # 6. Multi-Regime Solvation & Autoprotolysis Correction for Water (Index 0)
     ln_gamma_mid = np.zeros(N)
-    # Apply Scale AND Damping
-    ln_gamma_mid[0] = mid_range_A * Ix_used * damping
+    if model == 'H2SO4' and mid_range_A != 0:
+        dT = (1.0 / T_system) - (1.0 / 298.15)
+        x_acid_true = float(x[1])
+        x_w_unbuffered = max(0.5 * (1.0 - x_acid_true), 1e-6)
+        # (a) Ion-hydration middle-range interaction (proportional to Ix)
+        term_ion_hyd = (2.7472 + 807.96 * dT) * Ix_used * damping
+        # (b) Ion - molecular H2SO4 cross-interaction in transition regime (0.5 < x_a < 0.85)
+        term_ion_acid = (10.3518 + 8048.63 * dT) * Ix_used * x_acid_true
+        # (c) Direct molecular H2O - H2SO4 solvation in acid-rich regime (x_a > 0.7)
+        term_mol_solv = (-2.3390 - 1466.76 * dT) * (x_acid_true ** 3)
+        # (d) Autoprotolysis / self-dehydration buffer near the azeotrope (x_a -> 1)
+        x_auto = 0.02147
+        term_autoprot = np.log(1.0 + ((x_auto * (x_acid_true ** 2)) / x_w_unbuffered) ** 2)
+        ln_gamma_mid[0] = term_ion_hyd + term_ion_acid + term_mol_solv + term_autoprot
+    else:
+        ln_gamma_mid[0] = mid_range_A * Ix_used * damping
 
-    # Sum (No hard IF check needed now)
     ln_gamma_total = ln_gamma_lc + ln_gamma_pdh + ln_gamma_born + ln_gamma_mid
     
     return {

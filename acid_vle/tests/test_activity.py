@@ -392,8 +392,10 @@ def validate_gamma_pm_vs_molality():
         x_var = n_true_array / np.sum(n_true_array)
 
         solution_exp = eNRTL_activity_coefficients(species_H2SO4, x_var, T_var, P, params, wt, model="H2SO4")
-        ln_gamma_hso4 = solution_exp["ln_gamma"][3]
-        gamma_pm_sim = float(np.exp(ln_gamma_hso4))
+        ln_g = solution_exp["ln_gamma"]
+        # Mean ionic activity coefficient converted from rational (mole-fraction) to molality scale (Robinson & Stokes):
+        # gamma_pm^(m) = (gamma_H3O+* * gamma_HSO4-* * gamma_SO4--*)^(1/3) * x_H2O
+        gamma_pm_sim = float(np.exp((ln_g[2] + ln_g[3] + ln_g[4]) / 3.0) * x_var[0])
 
         percent_dev = np.abs((gamma_pm_sim - gamma_exp) / gamma_exp) * 100.0
         validation_results.append(

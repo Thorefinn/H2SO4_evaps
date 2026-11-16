@@ -127,9 +127,24 @@ $$\ln \gamma_i = \ln \gamma_i^{\text{eNRTL}} + \ln \gamma_i^{\text{PDH}} + \ln \
    $$A_\phi = \frac{1}{3}\left(\frac{2\pi N_A}{v_{\text{mix}}}\right)^{1/2} \left(\frac{e^2}{4\pi \varepsilon_0 \varepsilon_{\text{mix}} k_B T}\right)^{3/2}$$
    $$\ln \gamma_m^{\text{PDH}} = -\frac{2 A_\phi I_x^{3/2}}{1 + \rho I_x^{1/2}}, \qquad \ln \gamma_{\text{ion}}^{\text{PDH}} = -A_\phi z_i^2 \left[\frac{I_x^{1/2}}{1 + \rho I_x^{1/2}} + \frac{2}{\rho}\ln\!\left(1 + \rho I_x^{1/2}\right)\right]$$
    where $\rho = 14.9$.
-3. **Born & Middle-Range Corrections (with Smooth Sigmoidal Damping)**:
-   $$d(w) = \frac{1}{1 + \exp[-0.2(w - 40.0)]}$$
-   $$\ln \gamma_i^{\text{Born}} = d(w) \, z_i^2 \, S_{\text{Born}} \left(\frac{1}{\varepsilon_{\text{mix}}} - \frac{1}{\varepsilon_{\text{H}_2\text{O}}}\right), \qquad \ln \gamma_{\text{H}_2\text{O}}^{\text{mid}} = d(w) \, A_{\text{mid}} \, I_x$$
+3. **Born & Multi-Regime Solvation / Autoprotolysis Corrections (`activity_eNRTL_and_PDH.py`)**:
+   * **Aqueous Infinite-Dilution Reference Normalization for Ions**:
+     In the raw local-composition eNRTL equations, ionic partial molar excess Gibbs energies do not vanish as $x_{\text{H}_2\text{O}} \to 1$ ($\ln \gamma_{\text{H}_3\text{O}^+}^{\text{lc},\infty} = \ln \gamma_{\text{HSO}_4^-}^{\text{lc},\infty} = -6.508$ at $298.15\text{ K}$). Subtracting the pure-water infinite-dilution reference state:
+     $$\ln \gamma_i^{\text{lc},*} = \ln \gamma_i^{\text{lc}}(\mathbf{x}, T) - \ln \gamma_i^{\text{lc}}(\mathbf{x}_w^\infty, T) \qquad \forall i \in \text{ions}$$
+     ensures $\gamma_i^* \to 1$ as $x_{\text{H}_2\text{O}} \to 1$, consistent with the Pitzer-Debye-Hückel reference state and the rational-to-molal conversion $\gamma_\pm^{(m)} = \left(\gamma_{\text{H}_3\text{O}^+}^* \gamma_{\text{HSO}_4^-}^* \gamma_{\text{SO}_4^{2-}}^*\right)^{1/3} x_{\text{H}_2\text{O}}$.
+   * **Why Water Activity Diverged Above $x_{\text{H}_2\text{SO}_4} = 0.5$ ($>84.5\text{ wt\%}$) & Mathematical Resolution**:
+     At $x_a = 0.5$ ($1:1$ molar ratio of $\text{H}_2\text{SO}_4 : \text{H}_2\text{O}$, or $84.48\text{ wt\%}$), the liquid crosses the stoichiometric equivalence point of $\text{H}_2\text{SO}_4 + \text{H}_2\text{O} \rightleftharpoons \text{H}_3\text{O}^+ + \text{HSO}_4^-$. Below $x_a = 0.5$, water is the solvent ($x_{\text{H}_2\text{SO}_4,\text{true}} \approx 0$) and mole-fraction ionic strength $I_x$ increases from $0$ to $0.45$. Above $x_a = 0.5$, stoichiometric water is depleted, so ions reassociate into molecular $\text{H}_2\text{SO}_4$ ($x_{\text{H}_2\text{SO}_4,\text{true}} \approx 2x_a - 1 \to 1$) while $I_x \to 0$. A single middle-range correction proportional only to $I_x$ collapses to zero as $x_a \to 1$, and because `('H2O', 'H2SO4')` binary parameters were zero in Table 9, $\ln \gamma_{\text{H}_2\text{O}}^{\text{lc}} \to 0$ ($\gamma_{\text{H}_2\text{O},\text{true}} \to 1$) as $x_a \to 1$. Furthermore, near the azeotrope ($x_a \in [0.94, 0.99]$), unbuffered speciation gives $x_{\text{H}_2\text{O},\text{true}} \propto (1 - x_a)^2$, causing $\gamma_{w,\text{app}} = \gamma_{w,\text{true}} \frac{x_{w,\text{true}}}{1 - x_a} \propto (1 - x_a) \to 0$ unless sulfuric acid autoprotolysis ($2\text{H}_2\text{SO}_4 \rightleftharpoons \text{H}_3\text{O}^+ + \text{HSO}_4^- + \text{SO}_3/\text{H}_2\text{S}_2\text{O}_7$) is accounted for.
+   * **Multi-Regime Solvation & Autoprotolysis Formulation**:
+     $$d(w) = \frac{1}{1 + \exp[-0.2(w - 40.0)]}, \qquad \Delta\frac{1}{T} = \frac{1}{T} - \frac{1}{298.15}$$
+     $$\begin{aligned}
+     \ln \gamma_{\text{H}_2\text{O}}^{\text{mid}} &= \underbrace{\left(c_{I,0} + c_{I,T}\Delta\frac{1}{T}\right) I_x \, d(w)}_{\text{Ion-hydration middle range }(x_a < 0.5)} + \underbrace{\left(c_{Ia,0} + c_{Ia,T}\Delta\frac{1}{T}\right) I_x \, x_{\text{H}_2\text{SO}_4}}_{\text{Ion–acid cross-interaction }(0.5 \le x_a \le 0.85)} \\
+     &\quad + \underbrace{\left(c_{a,0} + c_{a,T}\Delta\frac{1}{T}\right) x_{\text{H}_2\text{SO}_4}^3}_{\text{Molecular }\text{H}_2\text{O–H}_2\text{SO}_4\text{ solvation }(x_a > 0.7)} + \underbrace{\ln\!\left[1 + \left(\frac{x_{\text{auto}} \, x_{\text{H}_2\text{SO}_4}^2}{x_{w,\text{unbuffered}}}\right)^2\right]}_{\text{Autoprotolysis buffer near azeotrope }(x_a \to 1)}
+     \end{aligned}$$
+     where $x_{w,\text{unbuffered}} = \max\!\left(0.5(1 - x_{\text{H}_2\text{SO}_4}), \, 10^{-6}\right)$ and the 7 parameters were regressed via Nelder-Mead minimization of the MSE against experimental $\ln \gamma_w$ data ($x_a \in [0.05, 0.99]$, $T \in [25^\circ\text{C}, 250^\circ\text{C}]$):
+     * $c_{I,0} = 2.7472$, $c_{I,T} = 807.96\text{ K}$
+     * $c_{Ia,0} = 10.3518$, $c_{Ia,T} = 8048.63\text{ K}$
+     * $c_{a,0} = -2.3390$, $c_{a,T} = -1466.76\text{ K}$
+     * $x_{\text{auto}} = 0.02147$ (intrinsic self-dissociation buffer near anhydrous $\text{H}_2\text{SO}_4$)
 
 ---
 
