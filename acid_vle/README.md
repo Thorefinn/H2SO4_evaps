@@ -186,3 +186,18 @@ where $y_i^*(\mathbf{n}) = \frac{f_i^L(\mathbf{n}, T_{\text{system}}, P_{\text{s
 The resulting stiff ODE system:
 $$\frac{d\mathbf{n}}{dt} = \begin{bmatrix} -A \, N_{\text{acid}}(\mathbf{n}) \\ -A \, N_{\text{H}_2\text{O}}(\mathbf{n}) \end{bmatrix}$$
 is integrated implicitly in time using variable-order **Backward Differentiation Formulas (`method='BDF'`)** or **implicit Runge-Kutta (`method='Radau'`)** until the terminal event $w_{\text{acid}}(\mathbf{n}(t^*)) - w_{\text{required}} = 0$ is satisfied.
+
+---
+
+## 3. Validation Suite (`tests/`) & Generated Plots (`media/`)
+
+All $\text{H}_2\text{SO}_4\text{–H}_2\text{O}$ validation benchmarks from `h2so4_vle.ipynb` have been refactored into modular scripts inside `acid_vle/tests/` that save their validation figures to `acid_vle/media/`:
+
+| Test Script | Validations Included | Generated Figures in `media/` |
+| :--- | :--- | :--- |
+| `tests/test_vle_solver.py` | • $T\text{–}x\text{–}y$ boiling & dew curves at $1\text{ atm}$ vs. Abel (1946)<br>• Water partial pressure isotherms ($100\text{–}250^\circ\text{C}$) vs. Gmitro & Vermeulen (1964)<br>• $\text{H}_2\text{O}$ & $\text{H}_2\text{SO}_4$ partial pressures at $373.15\text{ K}$ & $473.15\text{ K}$ vs. Gmitro (1964) | `h2so4_txy_abel_validation.png`<br>`h2so4_txy_molefrac_validation.png`<br>`h2so4_water_partial_pressure_gmitro.png`<br>`h2so4_partial_pressures_373K_473K_gmitro.png` |
+| `tests/test_activity.py` | • Water activity coefficient $\gamma_w$ (apparent vs. true) at $80^\circ\text{C}$ vs. Table A<br>• Multi-temperature $\gamma_w$ ($0\text{–}330^\circ\text{C}$) isotherms, relative error, & 2D contour maps<br>• Stoichiometric mean ionic activity coefficient $\gamma_{\pm,\text{st}}$ vs. molality ($25^\circ\text{C}$) vs. Table 6 & Pitzer models | `h2so4_water_activity_80C_validation.png`<br>`h2so4_activity_coeff_isotherms.png`<br>`h2so4_activity_coeff_relative_error.png`<br>`h2so4_activity_coeff_contours.png`<br>`h2so4_gamma_pm_vs_molality.png`<br>`h2so4_gamma_pm_pitzer_comparison.png` |
+| `tests/test_reaction.py` | • Full 8-species speciation profile across apparent $x_{\text{SO}_3} \in [0, 1]$ at $298.15\text{ K}$ (Que et al., 2011)<br>• Temperature sweep ($273\text{–}650\text{ K}$) at $80\text{ wt\%}$ & $96\text{ wt\%}$ reference comparison<br>• 2D $(T, \text{wt\%})$ equilibrium speciation heatmaps & cross-sections | `h2so4_speciation_vs_x_298K.png`<br>`h2so4_speciation_coupled_activity_298K.png`<br>`h2so4_equilibrium_vs_temp_log.png`<br>`h2so4_equilibrium_vs_temp_normalized.png`<br>`h2so4_equilibrium_vs_temp_linear.png`<br>`h2so4_speciation_96wt_exp_comparison.png`<br>`h2so4_heatmap_all_species_log.png`<br>`h2so4_heatmap_interactive_comparison.png` |
+| `tests/test_properties.py` | • Liquid density $\rho(\text{wt\%}, T)$ vs. Perry's Handbook table<br>• Sherwood number vs. RPM (Levich spinning disk vs. stationary diffusion limit)<br>• Damköhler ($\text{Da}$), Marangoni ($\text{Ma}$), and liquid Lewis ($\text{Le}$) numbers vs. $T$<br>• Centrifugal vs. Marangoni stress competition & instability analysis | `h2so4_density_perrys_validation.png`<br>`h2so4_mtc_sherwood_vs_rpm.png`<br>`h2so4_dimensionless_Da_Ma_Le.png`<br>`h2so4_marangoni_vs_centrifugal_stress.png` |
+| `tests/test_linking_scale.py` | • Liquid film thickness effect ($0.1\text{–}2.0\text{ mm}$) on drying time ($80 \to 96\text{ wt\%}$)<br>• Multi-temperature evaporation trajectories, 3D surface $(t, T, \text{wt\%})$, and 2D scatter map<br>• Process time sensitivity heatmap across $(\text{RPM}, T_{\text{system}})$ | `h2so4_thickness_effect_evaporation.png`<br>`h2so4_evaporation_time_evolution.png`<br>`h2so4_evaporation_3d_surface.png`<br>`h2so4_temp_time_evaporation_map.png`<br>`h2so4_sensitivity_heatmap_rpm_temp.png` |
+
