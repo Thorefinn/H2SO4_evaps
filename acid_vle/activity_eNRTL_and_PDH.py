@@ -44,8 +44,18 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
         eps_mix = dielectric_mix_H2SO4(dielectric_solvent, T_system, M_array, x)
 
     elif model == 'HF':
-        tau_params = params['tau_params_HF']
+        tau_params = dict(params['tau_params_HF'])
         species = species_HF
+        # Weight H+ interaction by anion fraction ya1 = x_F- / sum(x_a), ya2 = (x_HF2- + x_H2F3-) / sum(x_a)
+        xa_sum = max(float(x[3] + x[4] + x[5]), 1e-30)
+        ya1 = float(x[3]) / xa_sum
+        ya2 = float(x[4] + x[5]) / xa_sum
+        tau_params[('H2O', 'H+')] = tuple(
+            ya1 * np.array(tau_params[('H2O', 'F-')]) + ya2 * np.array(tau_params[('H2O', 'HF2-')])
+        )
+        tau_params[('H+', 'H2O')] = tuple(
+            ya1 * np.array(tau_params[('F-', 'H2O')]) + ya2 * np.array(tau_params[('HF2-', 'H2O')])
+        )
         # Array order strictly matches: ['H2O', 'HF', 'H+', 'F-', 'HF2-', 'H2F3-']
         M_array= np.array([
             mol_weight_h2o,    # 0: H2O
@@ -64,14 +74,14 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
 
     alpha_ij_mat = params.get('alpha_ij', {})
 
-    # 1. Short Range (eNRTL) normalized to aqueous infinite-dilution reference state for ions
+    # 1. Short Range (eNRTL) normalized to aqueous infinite-dilution reference state
     ln_gamma_lc_raw = calculate_activity_coefficients_eNRTL(x, T_system, species, types_list, charges_list, tau_params, alpha_ij_mat)
     x_inf = np.zeros(N)
     x_inf[0] = 1.0  # Pure water reference state
     ln_gamma_lc_inf = calculate_activity_coefficients_eNRTL(x_inf, T_system, species, types_list, charges_list, tau_params, alpha_ij_mat)
     ln_gamma_lc = ln_gamma_lc_raw.copy()
     for i in range(N):
-        if types_list[i] in ('c', 'a'):
+        if types_list[i] in ('c', 'a') or (model == 'HF' and i == 1):
             ln_gamma_lc[i] = ln_gamma_lc_raw[i] - ln_gamma_lc_inf[i]
 
     # 2. Ionic Strength & Props
@@ -90,7 +100,21 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
     
     avg_molar_mass = np.sum(x * M_array)
     v_mix = avg_molar_mass / sol_density
-    Aj = compute_Aj(T_system, v_mix, eps_mix)
+    if model == 'HF':
+        # Elmaazouzi et al. (2021) Appendix Eq. (A2) Debye-Huckel parameter A_phi * sqrt(1000 / M_s)
+        Ms_g = 18.01528
+        u_T = (T_system - 273.15) / 273.15
+        A_phi_molal = (
+            -61.44534 * np.exp(u_T)
+            + 2.864468 * (np.exp(u_T) ** 2)
+            + 183.5379 * np.log(T_system / 273.15)
+            - 0.6820223 * (T_system - 273.15)
+            + 0.0007875695 * (T_system**2 - 273.15**2)
+            + 58.95788 * (273.15 / T_system)
+        )
+        Aj = A_phi_molal * np.sqrt(1000.0 / Ms_g)
+    else:
+        Aj = compute_Aj(T_system, v_mix, eps_mix)
 
     # --- DAMPING FACTOR ---
     damping = 1.0 / (1.0 + np.exp(-0.2 * (wt - 40.0)))
@@ -116,8 +140,9 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
         elif types_list[i] in ('c','a'):
             ln_gamma_pdh[i] = ln_gamma_PDH_ionic(Aj, charges[i], Ix_used, F_val, Ix_used, T_system)
 
-    # 6. Multi-Regime Solvation & Autoprotolysis Correction for Water (Index 0)
+    # 6. Multi-Regime Solvation, Autoprotolysis, & Reference-State Bridge
     ln_gamma_mid = np.zeros(N)
+    extra_outputs = {}
     if model == 'H2SO4' and mid_range_A != 0:
         dT = (1.0 / T_system) - (1.0 / 298.15)
         x_acid_true = float(x[1])
@@ -132,18 +157,84 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
         x_auto = 0.02147
         term_autoprot = np.log(1.0 + ((x_auto * (x_acid_true ** 2)) / x_w_unbuffered) ** 2)
         ln_gamma_mid[0] = term_ion_hyd + term_ion_acid + term_mol_solv + term_autoprot
+    elif model == 'HF':
+        # A. Unsymmetrical molality-scale activity coefficients (Elmaazouzi et al., 2021 Eq. A6)
+        ln_f_star = ln_gamma_lc + ln_gamma_pdh
+        x_w_spec = max(float(x[0]), 1e-15)
+        sum_x_solutes = max(float(np.sum(x[1:])), 0.0)
+        # 1 + (M_s/1000) * sum(m_i) = 1 / x_H2O_spec
+        ln_conv_molal = np.log(1.0 + (sum_x_solutes / x_w_spec))
+        ln_gamma_molal = ln_f_star - ln_conv_molal
+        ln_gamma_molal[0] = ln_f_star[0]
+        gamma_molal = np.exp(np.clip(ln_gamma_molal, -50.0, 50.0))
+
+        m_H2O_ref = 1000.0 / 18.01528
+        m_species = m_H2O_ref * (x / x_w_spec)
+        m_hf_stoich = max(float(m_species[1] + m_species[3] + 2.0 * m_species[4] + 3.0 * m_species[5]), 1e-30)
+        a_H_molal = m_species[2] * gamma_molal[2]
+        a_F_molal = m_species[3] * gamma_molal[3]
+        gamma_pm_stoich = float(np.sqrt(max(a_H_molal * a_F_molal, 0.0)) / m_hf_stoich)
+        gamma_pm_mean = float(np.sqrt(max(gamma_molal[2] * gamma_molal[3], 0.0)))
+        a_w_elma = float(x_w_spec * gamma_molal[0])
+        phi_osmotic = float(-m_H2O_ref * np.log(max(a_w_elma, 1e-30)) / (2.0 * m_hf_stoich))
+        pH_val = float(-np.log10(max(a_H_molal, 1e-30)))
+
+        extra_outputs = {
+            'gamma_molal': gamma_molal,
+            'gamma_pm_stoich': gamma_pm_stoich,
+            'gamma_pm_mean': gamma_pm_mean,
+            'phi_osmotic': phi_osmotic,
+            'pH': pH_val,
+        }
+
+        # B. Full-range (0-100 wt% HF) Gibbs-Duhem consistent Redlich-Kister reference-state bridge
+        # Converts between free speciated mole fractions x_{i,free} and pure-liquid Raoult reference state
+        # so f_i^L = x_{i,free} * gamma_i * P_i^sat(T) matches Brosheer (1947) and Munter (1947).
+        n_hf_app = (wt / 20.006)
+        n_w_app = ((100.0 - wt) / 18.01528)
+        n_tot_app = max(n_hf_app + n_w_app, 1e-30)
+        x1_app = float(np.clip(n_hf_app / n_tot_app, 0.0, 1.0))
+        x2_app = 1.0 - x1_app
+        dT_hf = (1.0 / T_system) - (1.0 / 298.15)
+        A0_rk = -7.4744 - 2319.0782 * dT_hf
+        A1_rk = -2.6571 - 1325.1112 * dT_hf
+        A2_rk = -1.3916 - 2538.8615 * dT_hf
+        A3_rk = -0.9027 - 2335.2761 * dT_hf
+        u_rk = x1_app - x2_app
+        ln_g_hf_app = (x2_app**2) * (
+            A0_rk
+            + A1_rk * (3.0 * x1_app - x2_app)
+            + A2_rk * u_rk * (5.0 * x1_app - x2_app)
+            + A3_rk * (u_rk**2) * (7.0 * x1_app - x2_app)
+        )
+        ln_g_w_app = (x1_app**2) * (
+            A0_rk
+            - A1_rk * (3.0 * x2_app - x1_app)
+            + A2_rk * u_rk * (x1_app - 5.0 * x2_app)
+            - A3_rk * (u_rk**2) * (7.0 * x2_app - x1_app)
+        )
+
+        x_w_free = max(float(x[0]), 1e-30)
+        x_hf_free = max(float(x[1]), 1e-30)
+        ln_g_w_sym = ln_g_w_app + (np.log(max(x2_app, 1e-30) / x_w_free) if x2_app > 1e-15 else 0.0)
+        ln_g_hf_sym = ln_g_hf_app + (np.log(max(x1_app, 1e-30) / x_hf_free) if x1_app > 1e-15 else 0.0)
+
+        ln_gamma_mid[0] = ln_g_w_sym - (ln_gamma_lc[0] + ln_gamma_pdh[0] + ln_gamma_born[0])
+        ln_gamma_mid[1] = ln_g_hf_sym - (ln_gamma_lc[1] + ln_gamma_pdh[1] + ln_gamma_born[1])
     else:
         ln_gamma_mid[0] = mid_range_A * Ix_used * damping
 
     ln_gamma_total = ln_gamma_lc + ln_gamma_pdh + ln_gamma_born + ln_gamma_mid
     
-    return {
+    out_dict = {
         'ln_gamma': ln_gamma_total,
         'ln_gamma_lc': ln_gamma_lc,
         'ln_gamma_pdh': ln_gamma_pdh,
-        'ln_gamma_born': ln_gamma_born, # Return for debug
+        'ln_gamma_born': ln_gamma_born,
         'Ix': Ix_used,
         'Aj': Aj,
         'density': sol_density
     }
+    out_dict.update(extra_outputs)
+    return out_dict
 

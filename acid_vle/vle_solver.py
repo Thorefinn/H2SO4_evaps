@@ -6,7 +6,15 @@ from activity_parameters import params
 from reaction import calculate_sulfuric_equilibrium, rxn_equi, calculate_hf_equilibrium, calculate_hf_rxn_equi
 from activity_eNRTL_and_PDH import eNRTL_activity_coefficients
 from vapour_pressure import get_psat_h2so4_extended, get_psat_water, wilsons_equation_k, rachford_rice_psi, antoine_pressure_H2O, get_psat_h20_yaws
-from properties import calculate_partial_fugacity_coeffs, MW_H2O, MW_H2SO4, MW_HF, calculate_pure_pr_parameters, get_psat_hf
+from properties import (
+    calculate_partial_fugacity_coeffs,
+    MW_H2O,
+    MW_H2SO4,
+    MW_HF,
+    calculate_pure_pr_parameters,
+    get_psat_hf,
+    calculate_hf_vapor_association,
+)
 import matplotlib.pyplot as plt
 
 
@@ -52,7 +60,7 @@ def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system,
         P_sat_acid = get_psat_h2so4_extended(T_system)
     elif model == 'HF':
         K_eq_vals = calculate_hf_rxn_equi(T_system)
-        spec_dict = calculate_hf_equilibrium(K_eq_vals, x_acid, x_water)
+        spec_dict = calculate_hf_equilibrium(K_eq_vals, x_acid, x_water, T_system=T_system)
         P_sat_acid = get_psat_hf(T_system)
 
     P_sat_H2O = get_psat_water(T_system)
@@ -78,23 +86,33 @@ def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system,
     f_L_acid = x_free_acid * gamma_acid * P_sat_acid
     f_L_H2O = x_free_H2O * gamma_H2O * P_sat_H2O
 
-    # 3. Vapor-Phase Partial Fugacity Coefficients (Peng-Robinson EOS)
+    # 3. Vapor-Phase Partial Fugacity Coefficients & HF Vapor Oligomerization
     y_sum = y_acid + y_water
     if y_sum > 0:
         y_norm = np.array([y_acid, y_water], dtype=float) / y_sum
     else:
         y_norm = np.array([0.0, 1.0], dtype=float)
 
-    Tc_arr = np.array([comp_data[comp_acid]['Tc'], comp_data['H2O']['Tc']])
-    Pc_arr = np.array([comp_data[comp_acid]['Pc'], comp_data['H2O']['Pc']])
-    omega_arr = np.array([comp_data[comp_acid]['omega'], comp_data['H2O']['omega']])
-
-    try:
-        phi_gas = calculate_partial_fugacity_coeffs(
-            T_system, P_system, y_norm, Tc_arr, Pc_arr, omega_arr, kij
-        )
-    except Exception:
+    if model == 'HF':
+        # In the HF-H2O Redlich-Kister reference-state bridge calibrated to Munter et al. (1947)
+        # and Brosheer et al. (1947), the vapor-to-saturation fugacity ratio (phi_i^V / phi_i^sat)
+        # is absorbed into the effective liquid-phase bridge so that P_i = y_i * P = f_i^L.
+        # Simultaneously, the true Schotte (1980) / Lee & Kim (2001) vapor oligomer distribution
+        # ((HF)_1, (HF)_2, (HF)_6, (HF)_8) and compressibility factor Z_ch are computed explicitly.
         phi_gas = np.array([1.0, 1.0])
+        vap_assoc = calculate_hf_vapor_association(T_system, P_system, y_norm[0])
+    else:
+        Tc_arr = np.array([comp_data[comp_acid]['Tc'], comp_data['H2O']['Tc']])
+        Pc_arr = np.array([comp_data[comp_acid]['Pc'], comp_data['H2O']['Pc']])
+        omega_arr = np.array([comp_data[comp_acid]['omega'], comp_data['H2O']['omega']])
+
+        try:
+            phi_gas = calculate_partial_fugacity_coeffs(
+                T_system, P_system, y_norm, Tc_arr, Pc_arr, omega_arr, kij
+            )
+        except Exception:
+            phi_gas = np.array([1.0, 1.0])
+        vap_assoc = None
 
     return {
         'f_L_acid': f_L_acid,
@@ -106,6 +124,7 @@ def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system,
         'P_sat_acid': P_sat_acid,
         'P_sat_H2O': P_sat_H2O,
         'phi_gas': phi_gas,
+        'vapor_association': vap_assoc,
         'density': density,
         'x_speciation': x_speciation,
         'wt_percent': wt_percent,

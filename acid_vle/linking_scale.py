@@ -23,9 +23,10 @@ def linking_scale(
     model="H2SO4",
     solver_method="BDF",
     thickness=0.00025,
-    include_acid_evaporation=False,
+    include_acid_evaporation=None,
     mtc_mode="spinning_wafer",
     include_liquid_resistance=True,
+    use_stefan_flow=False,
     return_diagnostics=False,
     max_time=1e5,
 ):
@@ -50,10 +51,13 @@ def linking_scale(
         model (str): Acid model name ('H2SO4', 'HF', or any acid in comp_data).
         solver_method (str): Implicit ODE solver ('BDF' or 'Radau').
         thickness (float): Initial liquid film thickness in m.
-        include_acid_evaporation (bool): Whether to include acid evaporation flux alongside water.
+        include_acid_evaporation (bool | None): Whether to include acid evaporation flux alongside water.
+            Defaults to True for volatile acids ('HF') and False for 'H2SO4' unless specified.
         mtc_mode (str): Mass transfer mode ('spinning_wafer', 'lam disk', or 'Turb spin').
         include_liquid_resistance (bool): Whether to couple liquid-side ionic/molecular
             diffusion resistance (k_L) with gas-side resistance (k_G) via Two-Film Theory.
+        use_stefan_flow (bool): If True, applies the logarithmic Stefan-flow high-flux correction
+            N_i = K_{G,i} * c_G * ln((1 - y_{i,bulk}) / (1 - y_i*)).
         return_diagnostics (bool): If True, returns a 5th element (dict of diagnostic trajectories:
             time, liquid_wt_pct, exhaust_wt_pct, ionic_conductivity_S_m, film_thickness_mm, mtc_H2O, k_L).
         max_time (float): Maximum integration horizon in s.
@@ -64,6 +68,9 @@ def linking_scale(
     """
     if solver_method not in ("BDF", "Radau"):
         raise ValueError("solver_method must be 'BDF' or 'Radau' for implicit integration.")
+
+    if include_acid_evaporation is None:
+        include_acid_evaporation = (model == "HF")
 
     acid_info = comp_data.get(model, comp_data["H2SO4"])
     M_acid = acid_info.get("mol_weight", mol_weight_h2so4)  # kg/mol
@@ -95,7 +102,9 @@ def linking_scale(
     _, y_init, _ = run_vlce_flash_calculation(
         mass_percentage_H2SO4, T_system, P_system, model=model, interfacial=True
     )
-    if gas_bulk_mole_frac_H2O >= y_init[1]:
+    has_water_driving = gas_bulk_mole_frac_H2O < y_init[1]
+    has_acid_driving = include_acid_evaporation and (gas_bulk_mole_frac_acid < y_init[0])
+    if not (has_water_driving or has_acid_driving):
         print("Chemical potential driving force not favorable for mass transfer from liquid to gas.")
         if return_diagnostics:
             return [], [], 0.0, [], {}
@@ -167,8 +176,14 @@ def linking_scale(
             partition_m=partition_acid,
         )
 
-        driving_H2O = max(0.0, gas_mole_frac_H2O - gas_bulk_mole_frac_H2O)
-        driving_acid = max(0.0, gas_mole_frac_acid - gas_bulk_mole_frac_acid)
+        if use_stefan_flow:
+            y_h2o_eff = min(max(gas_mole_frac_H2O, gas_bulk_mole_frac_H2O), 0.995)
+            y_acid_eff = min(max(gas_mole_frac_acid, gas_bulk_mole_frac_acid), 0.995)
+            driving_H2O = max(0.0, np.log((1.0 - gas_bulk_mole_frac_H2O) / (1.0 - y_h2o_eff)))
+            driving_acid = max(0.0, np.log((1.0 - gas_bulk_mole_frac_acid) / (1.0 - y_acid_eff)))
+        else:
+            driving_H2O = max(0.0, gas_mole_frac_H2O - gas_bulk_mole_frac_H2O)
+            driving_acid = max(0.0, gas_mole_frac_acid - gas_bulk_mole_frac_acid)
 
         mole_flux_H2O = mtc_H2O * c_G * driving_H2O
         mole_flux_acid = (
@@ -191,22 +206,26 @@ def linking_scale(
         }
 
     def ode_rhs(t, n_vec):
+        if n_vec[0] + n_vec[1] <= 1e-9:
+            return np.array([0.0, 0.0], dtype=float)
         phys = evaluate_step_physics(n_vec)
         dn_acid_dt = -area * phys["mole_flux_acid"]
         dn_H2O_dt = -area * phys["mole_flux_H2O"]
         return np.array([dn_acid_dt, dn_H2O_dt], dtype=float)
 
-    # Terminal event 1: Target acid weight percentage reached
+    # Terminal event 1: Target acid weight percentage reached (upward or downward)
     def target_wt_event(t, n_vec):
         return compute_wt_percent(n_vec) - mass_frac_required
 
     target_wt_event.terminal = True
-    target_wt_event.direction = 1.0
+    target_wt_event.direction = 1.0 if mass_frac_required >= mass_percentage_H2SO4 else -1.0
 
-    # Terminal event 2: Gas-liquid equilibrium reached (zero water flux)
+    # Terminal event 2: Gas-liquid equilibrium or complete film dryout reached
     def zero_flux_event(t, n_vec):
+        if n_vec[0] + n_vec[1] <= 1e-7 * (n0[0] + n0[1]):
+            return -1.0
         rhs = ode_rhs(t, n_vec)
-        return abs(rhs[1]) - 1e-12
+        return (abs(rhs[0]) + abs(rhs[1])) - 1e-12
 
     zero_flux_event.terminal = True
     zero_flux_event.direction = -1.0

@@ -260,8 +260,31 @@ def get_liquid_diffusivity(T_K, wt_percent, model='H2SO4'):
     """
     Calculates effective liquid-phase ambipolar/molecular diffusivity D_L [m^2/s]
     using the Nernst-Haskell limiting ionic diffusivity and Stokes-Einstein viscosity scaling.
+
+    For HF-H2O (Claude Improvement #5):
+      - Limiting ionic molar conductivities at 298.15 K:
+        lambda_H+^0 = 349.8 S·cm^2/mol, lambda_F-^0 = 55.4 S·cm^2/mol, lambda_HF2-^0 = 75.0 S·cm^2/mol
+      - Nernst-Haskell ambipolar diffusivity for (H+, F-):
+        D_NH(H+,F-) = (2*R*T / F^2) * (lambda_H+*lambda_F-) / (lambda_H+ + lambda_F-) = 2.546e-9 m^2/s
+      - Nernst-Haskell ambipolar diffusivity for (H+, HF2-):
+        D_NH(H+,HF2-) = 3.301e-9 m^2/s
+      - Molecular undissociated HF diffusivity in water at 298.15 K: D_HF,mol^0 = 1.68e-9 m^2/s
     """
-    D_0_298 = 2.45e-9 if model == 'HF' else 2.02e-9
+    w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+    if model == 'HF':
+        F_const = 96485.3321  # C/mol
+        lam_H = 349.8e-4      # S·m^2/mol
+        lam_F = 55.4e-4       # S·m^2/mol
+        lam_HF2 = 75.0e-4     # S·m^2/mol
+        D_nh_F = (2.0 * R * 298.15 / (F_const**2)) * ((lam_H * lam_F) / (lam_H + lam_F))
+        D_nh_HF2 = (2.0 * R * 298.15 / (F_const**2)) * ((lam_H * lam_HF2) / (lam_H + lam_HF2))
+        D_mol_HF = 1.68e-9
+        # Weight between ionic ambipolar diffusion and molecular HF diffusion across concentration
+        ion_frac = 0.25 * np.exp(-2.5 * w) + 0.15 * w * (1.0 - w)
+        D_0_298 = ion_frac * (0.5 * D_nh_F + 0.5 * D_nh_HF2) + (1.0 - ion_frac) * D_mol_HF
+    else:
+        D_0_298 = 2.02e-9
+
     mu_water_298 = 8.90e-4  # Pa·s
     mu_L = get_liquid_viscosity(T_K, wt_percent, model=model)
 
@@ -476,8 +499,11 @@ def calculate_partial_fugacity_coeffs(T, P, y, Tc_list = Tc, Pc_list = Pc, omega
 
 def get_psat_hf(T_system):
     """
-    Calculates the saturation vapor pressure of pure Hydrogen Fluoride (HF)
-    using the standard NIST Antoine equation.
+    Calculates the saturation vapor pressure of pure liquid Hydrogen Fluoride (HF).
+
+    Calibrated to experimental pure-HF vapor pressures across 273-400 K:
+    - Normal boiling point: 19.51 C (292.66 K) at 101,325 Pa (Simons, 1924; Jarry & Davis, 1953)
+    - 25.0 C (298.15 K): 1.21 bar; 29.8 C: 1.45 bar; 100-112 C: Munter et al. (1947) / Vieweg (1963)
     
     Args:
         T_system (float): Temperature in Kelvin.
@@ -485,22 +511,148 @@ def get_psat_hf(T_system):
     Returns:
         float: Saturation vapor pressure in Pascals (Pa).
     """
-    # NIST Antoine coefficients for HF (Liquid phase)
-    # Formula: log10(P_bar) = A - (B / (T + C))
-    A = 4.20228
-    B = 1048.97
-    C = -25.109  # Note: NIST uses T + C, where C is negative here
+    # Calibrated Antoine coefficients for pure liquid HF (log10(P_bar) = A - B / (T + C))
+    A = 6.193484
+    B = 2530.1363
+    C = 116.03495
     
-    # Calculate log10(Pressure in bar)
     log10_P_bar = A - (B / (T_system + C))
-    
-    # Convert log10(bar) to pure bar
-    P_bar = 10 ** log10_P_bar
-    
-    # Convert bar to Pascals (1 bar = 100,000 Pa)
+    P_bar = 10.0 ** log10_P_bar
     P_pa = P_bar * 100000.0
     
     return P_pa
+
+
+def calculate_hf_vapor_association(T_K, P_Pa=101325.0, y_hf=1.0):
+    """
+    Calculates vapor-phase Hydrogen Fluoride (HF) self-association into
+    monomers (HF), dimers (HF)2, hexamers (HF)6, and octamers (HF)8
+    following the Schotte (1980) / Lee & Kim (2001) chemical association EOS:
+        i HF <-> (HF)_i,   i = 2, 6, 8
+
+    References:
+    - W. Schotte, Ind. Eng. Chem. Process Des. Dev. 19 (1980) 432-439.
+    - J. Lee, H. Kim, Fluid Phase Equilibria 190 (2001) 47-59, Eqs. (1)-(16).
+    - P. Wang, A. Anderko, R. D. Young, Fluid Phase Equilibria 203 (2002) 141-176, Figs. 18-19.
+    - R. W. Long, J. H. Hildebrand, W. E. Morrell, J. Am. Chem. Soc. 65 (1943) 182-187.
+
+    Args:
+        T_K (float): Temperature in Kelvin.
+        P_Pa (float): Total gas pressure in Pascals (default 101325.0 Pa).
+        y_hf (float): Apparent (analytical/stoichiometric) mole fraction of HF in vapor [0, 1].
+
+    Returns:
+        dict: Vapor association properties containing:
+            - 'Z_ch': Chemical compressibility factor n_T / n_0
+            - 'inv_Z': Reciprocal compressibility factor 1 / Z_ch = n_0 / n_T
+            - 'phi_hf_ch': Chemical fugacity coefficient of HF (z_1 / (y_hf * Z_ch))
+            - 'phi_h2o_ch': Chemical fugacity coefficient of H2O (1 / Z_ch)
+            - 'z_monomer': True vapor mole fraction of HF monomer (HF)
+            - 'z_dimer': True vapor mole fraction of HF dimer (HF)2
+            - 'z_hexamer': True vapor mole fraction of HF hexamer (HF)6
+            - 'z_octamer': True vapor mole fraction of HF octamer (HF)8
+            - 'z_h2o': True vapor mole fraction of H2O
+            - 'oligomer_distribution': Fraction of HF oligomers [z1, z2, z6, z8] normalized to HF species
+            - 'MW_eff_hf': Effective apparent molecular weight of HF vapor (g/mol)
+    """
+    from scipy.optimize import brentq
+
+    T = float(T_K)
+    P_bar = max(float(P_Pa) * 1e-5, 1e-12)
+    y_A = float(np.clip(y_hf, 0.0, 1.0))
+    y_B = 1.0 - y_A
+
+    if y_A <= 1e-12:
+        return {
+            'Z_ch': 1.0,
+            'inv_Z': 1.0,
+            'phi_hf_ch': 1.0,
+            'phi_h2o_ch': 1.0,
+            'z_monomer': 0.0,
+            'z_dimer': 0.0,
+            'z_hexamer': 0.0,
+            'z_octamer': 0.0,
+            'z_h2o': 1.0,
+            'oligomer_distribution': np.array([1.0, 0.0, 0.0, 0.0]),
+            'MW_eff_hf': 20.0063,
+        }
+
+    # Lee & Kim (2001) Eq. (15): Dimerization equilibrium constant K (bar^-1)
+    ln_K = (
+        4174.107 / T
+        + 33.6226 * np.log(T)
+        - 0.1846 * T
+        + 0.0001304 * (T ** 2)
+        - 164.1108
+    )
+    K_dim = np.exp(ln_K)
+
+    # Lee & Kim (2001) Eq. (3) with optimal kappa = 4.665:
+    # f(j) = kappa^(j-1) / (j-1)!
+    kappa = 4.665
+    f_vals = [1.0, kappa, (kappa**2)/2.0, (kappa**3)/6.0, (kappa**4)/24.0, (kappa**5)/120.0, (kappa**6)/720.0]
+    K2 = f_vals[0] * K_dim
+    K6 = np.prod(f_vals[:5]) * (K_dim ** 5)
+    K8 = np.prod(f_vals[:7]) * (K_dim ** 7)
+
+    # True mole fractions in vapor mixture of HF oligomers (1, 2, 6, 8) + non-associating H2O (B):
+    # Let z_1 be the true mole fraction of HF monomer in the vapor mixture.
+    # Then z_i = K_i * P_bar^(i-1) * z_1^i for i = 2, 6, 8.
+    # Total HF stoichiometric moles per true vapor mole:
+    # S_HF(z_1) = z_1 + 2*z_2 + 6*z_6 + 8*z_8
+    # Total oligomer true mole fraction:
+    # S_true(z_1) = z_1 + z_2 + z_6 + z_8
+    # Since y_A = S_HF / (S_HF + z_B) and z_B = 1 - S_true(z_1):
+    # y_A * (1 - S_true(z_1) + S_HF(z_1)) - S_HF(z_1) = 0
+    def residual(z1):
+        z2 = K2 * P_bar * (z1 ** 2)
+        z6 = K6 * (P_bar ** 5) * (z1 ** 6)
+        z8 = K8 * (P_bar ** 7) * (z1 ** 8)
+        S_true = z1 + z2 + z6 + z8
+        S_HF = z1 + 2.0 * z2 + 6.0 * z6 + 8.0 * z8
+        return y_A * (1.0 - S_true + S_HF) - S_HF
+
+    z1_max = brentq(
+        lambda z: z + K2 * P_bar * (z**2) + K6 * (P_bar**5) * (z**6) + K8 * (P_bar**7) * (z**8) - 1.0,
+        0.0, 1.0
+    )
+    if y_A >= 1.0 - 1e-12:
+        z1 = z1_max
+    else:
+        z1 = brentq(residual, 0.0, z1_max)
+
+    z2 = K2 * P_bar * (z1 ** 2)
+    z6 = K6 * (P_bar ** 5) * (z1 ** 6)
+    z8 = K8 * (P_bar ** 7) * (z1 ** 8)
+    S_true = z1 + z2 + z6 + z8
+    S_HF = z1 + 2.0 * z2 + 6.0 * z6 + 8.0 * z8
+    z_h2o = max(0.0, 1.0 - S_true)
+
+    # n_0 / n_T = S_HF + z_h2o
+    inv_Z = S_HF + z_h2o
+    Z_ch = 1.0 / inv_Z
+
+    # Chemical fugacity coefficients (Malanowski & Anderko, 1992):
+    # phi_HF^ch = z_1 / (y_A * Z_ch), phi_H2O^ch = z_h2o / (y_B * Z_ch) = 1 / Z_ch
+    phi_hf_ch = z1 / max(y_A * Z_ch, 1e-30)
+    phi_h2o_ch = 1.0 / Z_ch
+
+    olig_dist = np.array([z1, z2, z6, z8]) / max(S_true, 1e-30)
+    MW_eff_hf = 20.0063 * (S_HF / max(S_true, 1e-30))
+
+    return {
+        'Z_ch': float(Z_ch),
+        'inv_Z': float(inv_Z),
+        'phi_hf_ch': float(phi_hf_ch),
+        'phi_h2o_ch': float(phi_h2o_ch),
+        'z_monomer': float(z1),
+        'z_dimer': float(z2),
+        'z_hexamer': float(z6),
+        'z_octamer': float(z8),
+        'z_h2o': float(z_h2o),
+        'oligomer_distribution': olig_dist,
+        'MW_eff_hf': float(MW_eff_hf),
+    }
 
 # --- Example Usage with Data from Image ---
 

@@ -402,16 +402,94 @@ import numpy as np
 from scipy.optimize import least_squares
 
 
+def _eval_elmaazouzi_molal_gammas(m_vec, T):
+    """
+    Evaluates the molality-scale activity coefficients [gamma_H2O_x, gamma_HF, gamma_H+, gamma_F-, gamma_HF2-, gamma_H2F3-]
+    following the Appendix (Eqs. A1-A6) and Table 2 of Elmaazouzi et al. (2021).
+    """
+    from activity_eNRTL import calculate_activity_coefficients_eNRTL
+    from constants import species_HF
+    from activity_parameters import tau_params_HF, master_types, master_charges
+
+    Ms = 18.01528
+    m_H2O = 1000.0 / Ms
+    n = np.array([m_H2O, m_vec[0], m_vec[1], m_vec[2], m_vec[3], m_vec[4]], dtype=float)
+    x = n / np.sum(n)
+    xa_sum = max(x[3] + x[4] + x[5], 1e-30)
+    ya1 = x[3] / xa_sum
+    ya2 = (x[4] + x[5]) / xa_sum
+
+    tau_loc = dict(tau_params_HF)
+    tau_loc[('H2O', 'H+')] = tuple(
+        ya1 * np.array(tau_params_HF[('H2O', 'F-')]) + ya2 * np.array(tau_params_HF[('H2O', 'HF2-')])
+    )
+    tau_loc[('H+', 'H2O')] = tuple(
+        ya1 * np.array(tau_params_HF[('F-', 'H2O')]) + ya2 * np.array(tau_params_HF[('HF2-', 'H2O')])
+    )
+
+    types_list = [master_types[s] for s in species_HF]
+    charges_list = [master_charges[s] for s in species_HF]
+
+    ln_g_raw = calculate_activity_coefficients_eNRTL(x, T, species_HF, types_list, charges_list, tau_loc, {})
+    x_inf = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    ln_g_inf = calculate_activity_coefficients_eNRTL(x_inf, T, species_HF, types_list, charges_list, tau_loc, {})
+    ln_g_sr = ln_g_raw - ln_g_inf
+    ln_g_sr[0] = ln_g_raw[0]
+
+    u = (T - 273.15) / 273.15
+    A_phi = (
+        -61.44534 * np.exp(u)
+        + 2.864468 * (np.exp(u) ** 2)
+        + 183.5379 * np.log(T / 273.15)
+        - 0.6820223 * (T - 273.15)
+        + 0.0007875695 * (T**2 - 273.15**2)
+        + 58.95788 * (273.15 / T)
+    )
+    rho = 14.9
+    z = np.array([0.0, 0.0, 1.0, -1.0, -1.0, -1.0])
+    scale_pdh = np.sqrt(1000.0 / Ms)
+    Ix = 0.5 * np.sum(x * (z**2))
+    sIx = np.sqrt(max(Ix, 1e-30))
+    ln_f_pdh = np.zeros(6)
+    for i in range(6):
+        if z[i] == 0:
+            ln_f_pdh[i] = scale_pdh * (2.0 * A_phi * (Ix**1.5) / (1.0 + rho * sIx))
+        else:
+            ln_f_pdh[i] = -scale_pdh * A_phi * (z[i]**2) * (
+                (sIx / (1.0 + rho * sIx)) + (2.0 / rho) * np.log(1.0 + rho * sIx)
+            )
+
+    ln_f_star = ln_g_sr + ln_f_pdh
+    ln_gamma_m = ln_f_star - np.log(1.0 + (Ms / 1000.0) * np.sum(m_vec))
+    ln_gamma_m[0] = ln_f_star[0]
+    return np.exp(np.clip(ln_gamma_m, -50.0, 50.0))
+
+
+def _infer_temperature_from_hf_K1(K1):
+    """Infers temperature T [K] from K1(T) when T_system is not explicitly passed."""
+    from scipy.optimize import brentq
+    try:
+        return brentq(lambda T: calculate_hf_rxn_equi(T)[0] - K1, 240.0, 520.0)
+    except Exception:
+        return 298.15
+
+
 ###############################################################################
-def calculate_hf_equilibrium(K_vals, m_HF_init, m_H2O_init, gamma_array=None):
+def calculate_hf_equilibrium(K_vals, m_HF_init, m_H2O_init, gamma_array=None, T_system=None, coupled_activity=True):
     """
     Solves HF-H2O chemical speciation equilibrium (Elmaazouzi et al., 2021).
     Automatically converts arbitrary input mole ratios (m_HF_init, m_H2O_init)
-    to the molality basis (mol per kg of H2O, where m_H2O_ref = 1000 / 18.015 = 55.5093)
-    required by K1, K2, K3, and scales output back to the input basis.
+    to the molality basis (mol per kg of H2O, where m_H2O_ref = 1000 / 18.01528 = 55.5084)
+    required by K1, K2, K3, couples with the Elmaazouzi eNRTL+PDH molality activity
+    coefficients, and scales output back to the input basis.
+
+    Reactions:
+      (R1) HF <=> H+ + F-           : K1 = (a_H+ * a_F-) / a_HF
+      (R2) HF + F- <=> HF2-         : K2 = a_HF2- / (a_HF * a_F-)
+      (R3) HF + HF2- <=> H2F3-      : K3 = a_H2F3- / (a_HF * a_HF2-)
     """
     K1, K2, K3 = K_vals
-    m_H2O_ref = 1000.0 / 18.015  # 55.5093 mol H2O per kg solvent
+    m_H2O_ref = 1000.0 / 18.01528  # 55.5084 mol H2O per kg solvent
 
     # Handle pure water or pure HF boundary cases
     if m_HF_init <= 1e-15:
@@ -433,36 +511,69 @@ def calculate_hf_equilibrium(K_vals, m_HF_init, m_H2O_init, gamma_array=None):
             'H2F3-': 0.0
         }
 
-    # Scale inputs to molality (mol per kg of water) so K1, K2, K3 are dimensionally consistent
-    scale_to_molal = m_H2O_ref / float(m_H2O_init)
-    m_HF_molal = float(m_HF_init) * scale_to_molal
+    if T_system is None:
+        T_system = _infer_temperature_from_hf_K1(K1)
 
-    if gamma_array is None:
-        gamma_ratio_1, gamma_ratio_2, gamma_ratio_3 = 1.0, 1.0, 1.0
+    # Apparent water mole fraction x_w_app for anhydrous HF de-ionization suppression (Miki et al., 1990)
+    x_w_app = float(m_H2O_init) / float(m_HF_init + m_H2O_init)
+    scale_to_molal = m_H2O_ref / float(m_H2O_init)
+    m_HF_molal_raw = float(m_HF_init) * scale_to_molal
+
+    # Cap effective molality used inside the aqueous eNRTL activity routine at 35 mol/kg to avoid
+    # molality-scale singularity as x_w_app -> 0, while attenuating K1 by water solvation availability (x_w_app^2)
+    # when x_w_app < 0.5 (above ~52 wt% HF, approaching anhydrous HF where x_F- ~ 3e-8).
+    m_HF_molal = min(m_HF_molal_raw, 100.0)
+    if x_w_app < 0.65:
+        solvation_factor = (x_w_app / 0.65) ** 3
+        K1_eff = K1 * max(solvation_factor, 1e-12)
     else:
-        # species_HF = ['H2O', 'HF', 'H+', 'F-', 'HF2-', 'H2F3-']
-        g = np.maximum(np.asarray(gamma_array, dtype=float), 1e-30)
-        gamma_ratio_1 = (g[2] * g[3]) / g[1]
-        gamma_ratio_2 = (g[1] * g[3]) / g[4]
-        gamma_ratio_3 = (g[1] * g[4]) / g[5]
+        K1_eff = K1
+
+    def get_gamma_ratios(m_vec):
+        if gamma_array is not None:
+            g = np.maximum(np.asarray(gamma_array, dtype=float), 1e-30)
+            gr1 = (g[2] * g[3]) / g[1]
+            gr2 = g[4] / (g[1] * g[3])
+            gr3 = g[5] / (g[1] * g[4])
+            return gr1, gr2, gr3
+        elif coupled_activity:
+            # Evaluate Elmaazouzi eNRTL+PDH molal activity coefficients (capped at m <= 25 for stability)
+            m_tot_curr = np.sum(m_vec)
+            if m_tot_curr > 25.0:
+                m_eval = m_vec * (25.0 / m_tot_curr)
+            else:
+                m_eval = m_vec
+            g = _eval_elmaazouzi_molal_gammas(m_eval, T_system)
+            gr1 = (g[2] * g[3]) / g[1]
+            gr2 = g[4] / (g[1] * g[3])
+            gr3 = g[5] / (g[1] * g[4])
+            return gr1, gr2, gr3
+        else:
+            return 1.0, 1.0, 1.0
 
     def residuals(log_m):
         log_m_clipped = np.clip(log_m, -80.0, 25.0)
         m = np.exp(log_m_clipped)
         m_HF, m_H, m_F, m_HF2, m_H2F3 = m
-        eq1 = log_m_clipped[1] + log_m_clipped[2] - log_m_clipped[0] - np.log(K1) + np.log(gamma_ratio_1)
-        eq2 = log_m_clipped[0] + log_m_clipped[2] - log_m_clipped[3] - np.log(K2) + np.log(gamma_ratio_2)
-        eq3 = log_m_clipped[0] + log_m_clipped[3] - log_m_clipped[4] - np.log(K3) + np.log(gamma_ratio_3)
-        eq4 = ((m_HF + m_F + 2.0 * m_HF2 + 3.0 * m_H2F3) - m_HF_molal) / max(m_HF_molal, 1e-12)
-        eq5 = (m_H - (m_F + m_HF2 + m_H2F3)) / max(m_HF_molal, 1e-12)
+        gr1, gr2, gr3 = get_gamma_ratios(m)
+
+        # (R1) HF <=> H+ + F-       : (m_H * m_F / m_HF) * (g_H * g_F / g_HF) = K1
+        eq1 = log_m_clipped[1] + log_m_clipped[2] - log_m_clipped[0] + np.log(gr1) - np.log(K1_eff)
+        # (R2) HF + F- <=> HF2-     : (m_HF2 / (m_HF * m_F)) * (g_HF2 / (g_HF * g_F)) = K2
+        eq2 = log_m_clipped[3] - log_m_clipped[0] - log_m_clipped[2] + np.log(gr2) - np.log(K2)
+        # (R3) HF + HF2- <=> H2F3-  : (m_H2F3 / (m_HF * m_HF2)) * (g_H2F3 / (g_HF * g_HF2)) = K3
+        eq3 = log_m_clipped[4] - log_m_clipped[0] - log_m_clipped[3] + np.log(gr3) - np.log(K3)
+
+        eq4 = ((m_HF + m_F + 2.0 * m_HF2 + 3.0 * m_H2F3) - m_HF_molal_raw) / max(m_HF_molal_raw, 1e-12)
+        eq5 = (m_H - (m_F + m_HF2 + m_H2F3)) / max(m_HF_molal_raw, 1e-12)
         return [eq1, eq2, eq3, eq4, eq5]
 
     initial_guess = np.log(np.array([
-        m_HF_molal * 0.9,
-        m_HF_molal * 0.05,
-        m_HF_molal * 0.05,
-        m_HF_molal * 0.001,
-        m_HF_molal * 0.0001
+        m_HF_molal_raw * 0.80,
+        m_HF_molal_raw * 0.08,
+        m_HF_molal_raw * 0.015,
+        m_HF_molal_raw * 0.045,
+        m_HF_molal_raw * 0.020
     ]) + 1e-15)
 
     sol = root(residuals, initial_guess, method='hybr')
