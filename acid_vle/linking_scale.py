@@ -5,11 +5,13 @@ from properties import (
     get_liquid_ionic_conductivity,
     calculate_h2so4_density,
     calculate_hf_density,
+    calculate_h2o2_density,
+    calculate_h2o2_decomposition_rate,
 )
 from vle_solver import run_vlce_flash_calculation, _evaluate_thermo_state
 from mass_transfer import mass_transfer_coefficient, liquid_mass_transfer_coefficient
 from utils import water_mole_fraction, h2so4_mole_fraction
-from constants import comp_data, T_air, P, mol_weight_h2o, mol_weight_h2so4, mol_weight_hf
+from constants import comp_data, T_air, P, mol_weight_h2o, mol_weight_h2so4, mol_weight_hf, mol_weight_h2o2
 
 
 def linking_scale(
@@ -29,6 +31,8 @@ def linking_scale(
     use_stefan_flow=False,
     return_diagnostics=False,
     max_time=1e5,
+    include_decomposition=False,
+    decomposition_mode="unstabilized_hydrothermal",
 ):
     """
     0D Isothermal Rotating-Wafer Film Evaporation Model.
@@ -70,7 +74,7 @@ def linking_scale(
         raise ValueError("solver_method must be 'BDF' or 'Radau' for implicit integration.")
 
     if include_acid_evaporation is None:
-        include_acid_evaporation = (model == "HF")
+        include_acid_evaporation = (model in ("HF", "H2O2"))
 
     acid_info = comp_data.get(model, comp_data["H2SO4"])
     M_acid = acid_info.get("mol_weight", mol_weight_h2so4)  # kg/mol
@@ -211,6 +215,14 @@ def linking_scale(
         phys = evaluate_step_physics(n_vec)
         dn_acid_dt = -area * phys["mole_flux_acid"]
         dn_H2O_dt = -area * phys["mole_flux_H2O"]
+        if include_decomposition and model == "H2O2":
+            # First-order liquid-phase thermal decomposition: H2O2(l) -> H2O(l) + 0.5 O2(g)
+            k_dec = calculate_h2o2_decomposition_rate(
+                T_system, wt_percent=phys["wt_clamped"], mode=decomposition_mode
+            )
+            r_dec_mol_s = k_dec * max(float(n_vec[0]), 0.0)
+            dn_acid_dt -= r_dec_mol_s
+            dn_H2O_dt += r_dec_mol_s
         return np.array([dn_acid_dt, dn_H2O_dt], dtype=float)
 
     # Terminal event 1: Target acid weight percentage reached (upward or downward)

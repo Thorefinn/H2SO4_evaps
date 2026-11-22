@@ -27,6 +27,12 @@ mol_weight_f_neg = 18.998 / 1000 # kg/mol (F-)
 mol_weight_hf2   = 39.004 / 1000 # kg/mol (HF2-)
 mol_weight_h2f3  = 59.010 / 1000 # kg/mol (H2F3-)
 
+# properties 'H2O':'m', 'H2O2':'m', 'H3O+':'c', 'HO2-':'a', 'OH-':'a', 'H3O2+':'c'
+mol_weight_h2o2     = 34.0147 / 1000 # kg/mol (H2O2)
+mol_weight_ho2_neg  = 33.0067 / 1000 # kg/mol (HO2- / OOH-)
+mol_weight_oh_neg   = 17.0073 / 1000 # kg/mol (OH-)
+mol_weight_h3o2_pos = 35.0227 / 1000 # kg/mol (H3O2+)
+
 # Fuller-Schettler-Giddings diffusion volumes [cm^3/mol] for [Air, H2SO4, H2O]
 dif_vol = np.array([20.1, 51.96, 12.7])
 
@@ -56,6 +62,14 @@ comp_data = {
         "mol_weight": 20.006 / 1000.0,  # kg/mol
         "dif_vol": 14.3       # cm^3/mol
     },
+    "H2O2": {
+        "Tc": 730.15,         # K (Scatchard et al. 1952 / Manatt & Manatt 2004 / Kuznetsov & Frolov 2006)
+        "Pc": 216.8e5,        # Pa (214.0 atm = 216.84 bar)
+        "omega": 0.348,       # Pitzer acentric factor
+        "MW": 34.0147,        # g/mol
+        "mol_weight": 34.0147 / 1000.0, # kg/mol
+        "dif_vol": 18.54      # cm^3/mol (Fuller-Schettler-Giddings)
+    },
     "Air": {
         "MW": 28.96,          # g/mol
         "mol_weight": 28.96 / 1000.0,   # kg/mol
@@ -70,6 +84,7 @@ num_components = len(components)
 
 species_H2SO4 = ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7']
 species_HF    = ['H2O', 'HF', 'H+', 'F-', 'HF2-', 'H2F3-']
+species_H2O2  = ['H2O', 'H2O2', 'H3O+', 'HO2-', 'OH-', 'H3O2+']
 
 # Reaction equilibrium constant parameters
 A = np.array([-3.898, -5.393, -1.741, -12.29, -6.307])
@@ -128,6 +143,21 @@ dielectric_solvent_constant_HF = {
         "A": 83.6,           
         "B": 0.0,             
         "C": 273.15
+    }
+}
+
+# Dielectric Constants for the H2O2-H2O system (Gross & Taylor, 1950, JACS 72, 2075):
+# Pure H2O2 has eps(25 C) = 70.7, eps(20 C) = 73.1, eps(0 C) = 84.2
+dielectric_solvent_constant_H2O2 = {
+    "H2O": {
+        "A": 78.54,
+        "B": 31989.4,
+        "C": 298.15
+    },
+    "H2O2": {
+        "A": 70.7,
+        "B": 43990.0,
+        "C": 298.15
     }
 }
 

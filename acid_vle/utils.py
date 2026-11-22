@@ -1,11 +1,11 @@
 import numpy as np
-from properties import calculate_h2so4_density, calculate_hf_density
-from constants import mol_weight_h2so4, mol_weight_h2o, mol_weight_hf
+from properties import calculate_h2so4_density, calculate_hf_density, calculate_h2o2_density
+from constants import mol_weight_h2so4, mol_weight_h2o, mol_weight_hf, mol_weight_h2o2
 
 
 def h2so4_mole_fraction(mass_percent: float, T_system: float, thickness: float = 0.00025, model: str = 'H2SO4') -> dict:
     """
-    Calculate mole fractions and absolute moles of acid (H2SO4 or HF) and H2O in a solution.
+    Calculate mole fractions and absolute moles of acid (H2SO4, HF, or H2O2) and H2O in a solution.
 
     Parameters:
     -----------
@@ -16,7 +16,7 @@ def h2so4_mole_fraction(mass_percent: float, T_system: float, thickness: float =
     thickness : float, optional
         Liquid film thickness in meters (default: 0.00025 m).
     model : str, optional
-        Acid model ('H2SO4' or 'HF').
+        Acid model ('H2SO4', 'HF', or 'H2O2').
 
     Returns:
     --------
@@ -26,6 +26,9 @@ def h2so4_mole_fraction(mass_percent: float, T_system: float, thickness: float =
     if model == 'HF':
         M_acid = mol_weight_hf   # kg/mol
         density_sol = calculate_hf_density(mass_percent, T_system)  # kg/m3
+    elif model == 'H2O2':
+        M_acid = mol_weight_h2o2  # kg/mol
+        density_sol = calculate_h2o2_density(mass_percent, T_system)  # kg/m3
     else:
         M_acid = mol_weight_h2so4  # kg/mol
         density_sol = calculate_h2so4_density(mass_percent, T_system)  # kg/m3

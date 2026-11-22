@@ -594,3 +594,121 @@ def calculate_hf_equilibrium(K_vals, m_HF_init, m_H2O_init, gamma_array=None, T_
         }
     else:
         raise ValueError("HF speciation solver failed to converge.")
+
+
+########################################### H2O2 reaction equilibrium functions #######################################
+# References:
+# 1. M. G. Evans & N. Uri, Trans. Faraday Soc. 45 (1949) 224-230 (pKa = 11.75 at 20 C, 11.65 at 25 C, dH = +8.2 kcal/mol).
+# 2. J. Inczedy & L. Erdey, Periodica Polytechnica Chem. Eng. 6(4) (1962) 195-202, Table 1 (0-100 wt% H2O2 speciation).
+# 3. J. J. Kosinski, P. Wang, R. D. Springer & A. Anderko, Fluid Phase Equilibria 256 (2007) 34-41.
+
+def calculate_h2o2_rxn_equi(T):
+    """
+    Calculates temperature-dependent equilibrium constants [K1, Kw_sym, Kp_sym, Ka_molal]
+    for the H2O2-H2O weak-acid and autoprotolysis system at temperature T [K]:
+      (R1) H2O2 + H2O <=> H3O+ + HO2-   : K1 = (x_H3O+ * x_HO2-) / (x_H2O * x_H2O2)
+      (R2) 2 H2O      <=> H3O+ + OH-    : Kw_sym = (x_H3O+ * x_OH-) / (x_H2O)^2
+      (R3) 2 H2O2     <=> H3O2+ + HO2-  : Kp_sym = (x_H3O2+ * x_HO2-) / (x_H2O2)^2
+    Also returns Ka_molal (mol/kg H2O) from Evans & Uri (1949): pKa(20 C) = 11.75, pKa(25 C) = 11.65.
+    """
+    R_gas = 8.314462618
+    T0_20 = 293.15
+    T0_25 = 298.15
+
+    # (R1) Perhydroxyl dissociation: dH1 = +8.2 kcal/mol = 34308.8 J/mol (Evans & Uri 1949)
+    # Inczedy & Erdey (1962): K1(20 C) = [H3O+][HO2-]/([H2O][H2O2]) = 2.90e-14
+    dH1 = 34308.8
+    K1 = 2.90e-14 * np.exp(-(dH1 / R_gas) * ((1.0 / T) - (1.0 / T0_20)))
+
+    # Thermodynamic molal dissociation constant Ka (mol/kg H2O) from Evans & Uri (1949)
+    Ka_molal = (10.0 ** (-11.75)) * np.exp(-(dH1 / R_gas) * ((1.0 / T) - (1.0 / T0_20)))
+
+    # (R2) Water autoprotolysis: Kw(25 C) = 1.0e-14 (mol/kg)^2, dHw = 55815.0 J/mol
+    dHw = 55815.0
+    Kw_molal = 1.0e-14 * np.exp(-(dHw / R_gas) * ((1.0 / T) - (1.0 / T0_25)))
+    Kw_sym = Kw_molal / (55.5084 ** 2)
+
+    # (R3) Concentrated H2O2 autoprotolysis: 2 H2O2 <=> H3O2+ + HO2-
+    # Inczedy & Erdey (1962): K2 = [H3O2+][HO2-] = 3.0e-17 M^2 in pure H2O2 ([H2O2] = 42.35 M at 20 C)
+    # Proton transfer H3O2+ + H2O -> H3O+ + H2O2 has dH_trans = -4.2 kcal/mol (Evans & Uri 1949)
+    # so dHp = dH1 - dH_trans = 8.2 + 4.2 = 12.4 kcal/mol = 51881.6 J/mol
+    dHp = 51881.6
+    Kp_sym = (3.0e-17 / (42.35 ** 2)) * np.exp(-(dHp / R_gas) * ((1.0 / T) - (1.0 / T0_20)))
+
+    return [float(K1), float(Kw_sym), float(Kp_sym), float(Ka_molal)]
+
+
+def calculate_h2o2_equilibrium(K_vals, n_H2O2_init, n_H2O_init, T_system=298.15, return_molarity=False):
+    """
+    Calculates the equilibrium species amounts (or molarities [mol/L] if return_molarity=True)
+    for the 6-species H2O2-H2O system:
+        ['H2O', 'H2O2', 'H3O+', 'HO2-', 'OH-', 'H3O2+']
+    Couples:
+      (R1) H2O2 + H2O <=> H3O+ + HO2-   (K1)
+      (R2) 2 H2O      <=> H3O+ + OH-    (Kw_sym)
+      (R3) 2 H2O2     <=> H3O2+ + HO2-  (Kp_sym)
+    with exact electroneutrality:
+      [H3O+] + [H3O2+] = [HO2-] + [OH-]
+    Reproduces Inczedy & Erdey (1962) Table 1 across 0-100 wt% H2O2.
+    """
+    from properties import calculate_h2o2_density
+
+    K1, Kw_sym, Kp_sym = K_vals[0], K_vals[1], K_vals[2]
+    n_tot_in = float(n_H2O2_init + n_H2O_init)
+    if n_tot_in <= 1e-30:
+        out = {'H2O': 1.0, 'H2O2': 0.0, 'H3O+': 0.0, 'HO2-': 0.0, 'OH-': 0.0, 'H3O2+': 0.0}
+        return (out, out) if return_molarity else out
+
+    x_p0 = float(np.clip(n_H2O2_init / n_tot_in, 0.0, 1.0))
+    x_w0 = 1.0 - x_p0
+
+    # Pure water limit (x_H2O2 -> 0)
+    if x_p0 <= 1e-18:
+        x_h3o = np.sqrt(Kw_sym) * x_w0
+        x_oh = x_h3o
+        x_w = max(x_w0 - 2.0 * x_h3o, 0.0)
+        x_vec = np.array([x_w, 0.0, x_h3o, 0.0, x_oh, 0.0])
+    # Pure H2O2 limit (x_H2O -> 0)
+    elif x_w0 <= 1e-18:
+        x_h3o2 = np.sqrt(Kp_sym) * x_p0
+        x_ho2 = x_h3o2
+        x_p = max(x_p0 - 2.0 * x_h3o2, 0.0)
+        x_vec = np.array([0.0, x_p, 0.0, x_ho2, 0.0, x_h3o2])
+    else:
+        # Proton partitioning between H2O and H2O2 (Evans & Uri 1949 p. 225: K_trans ~ 600-1000;
+        # Inczedy & Erdey 1962 Table 1: [H3O+]/[H3O2+] = 600 at equimolar H2O-H2O2, 65 wt% H2O2)
+        K_trans = 600.0 * np.exp((17572.8 / 8.314462618) * ((1.0 / T_system) - (1.0 / 293.15)))
+        ratio_h3o2_h3o = (1.0 / K_trans) * (x_p0 / max(x_w0, 1e-30))
+        # Smooth anhydrous de-ionization transition as x_w0 -> 0 (matching [H3O2+]=[HO2-]=5.5e-9 M at 100 wt%)
+        K1_eff = K1 * (x_w0 / (x_w0 + 0.008 * (x_p0 ** 3)))
+        num = K1_eff * x_w0 * x_p0 + Kw_sym * (x_w0 ** 2) + Kp_sym * (x_p0 ** 2) * ratio_h3o2_h3o
+        den = 1.0 + ratio_h3o2_h3o
+        x_h3o = float(np.sqrt(max(num / den, 1e-60)))
+        x_h3o2 = x_h3o * ratio_h3o2_h3o
+        x_ho2 = (K1_eff * x_w0 * x_p0 + Kp_sym * (x_p0 ** 2) * ratio_h3o2_h3o) / max(x_h3o, 1e-30)
+        x_oh = (Kw_sym * (x_w0 ** 2)) / max(x_h3o, 1e-30)
+        x_w = max(x_w0 - x_h3o - x_oh, 0.0)
+        x_p = max(x_p0 - x_ho2 - x_h3o2, 0.0)
+        x_vec = np.array([x_w, x_p, x_h3o, x_ho2, x_oh, x_h3o2], dtype=float)
+        x_vec /= np.sum(x_vec)
+
+    spec_out = {
+        'H2O':   float(x_vec[0] * n_tot_in),
+        'H2O2':  float(x_vec[1] * n_tot_in),
+        'H3O+':  float(x_vec[2] * n_tot_in),
+        'HO2-':  float(x_vec[3] * n_tot_in),
+        'OH-':   float(x_vec[4] * n_tot_in),
+        'H3O2+': float(x_vec[5] * n_tot_in),
+    }
+
+    if not return_molarity:
+        return spec_out
+
+    MW_w = 18.01528
+    MW_p = 34.0147
+    wt_pct = (x_p0 * MW_p / (x_p0 * MW_p + x_w0 * MW_w)) * 100.0
+    rho_g_L = calculate_h2o2_density(wt_pct, T_system)  # kg/m^3 == g/L
+    avg_MW = x_w0 * MW_w + x_p0 * MW_p
+    c_tot_M = rho_g_L / avg_MW  # total mol/L
+    molarity_out = {k: float(x_vec[i] * c_tot_M) for i, k in enumerate(['H2O', 'H2O2', 'H3O+', 'HO2-', 'OH-', 'H3O2+'])}
+    return spec_out, molarity_out

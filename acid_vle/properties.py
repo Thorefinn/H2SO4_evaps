@@ -4,6 +4,7 @@ from constants import R, omega, kij, Tc, Pc
 MW_H2SO4 = 98.079
 MW_H2O = 18.015
 MW_HF = 20.006
+MW_H2O2 = 34.0147
 
 
 #########################################################################################################
@@ -131,6 +132,72 @@ def calculate_hf_density(wt_percent, temperature_kelvin):
     return float(max(rho, 500.0))
 
 
+def calculate_h2o2_density(wt_percent, temperature_kelvin):
+    """
+    Calculate liquid density of aqueous H2O2 solution (kg/m^3) across 0-100 wt% H2O2.
+    Uses the experimental cubic polynomial correlation of Easton, Mitchell & Wynne-Jones (1952),
+    Trans. Faraday Soc. 48, 796-801 (accurate to 1:5000 across 0-96 C) and Huckaba & Keyes (1948),
+    J. Am. Chem. Soc. 70, 2578-2581:
+        d(w, t) [g/cm^3] = A(t) + B(t)*w + C(t)*w^2 + D(t)*w^3
+    where w = wt_percent / 100.0 and t = T [C].
+    """
+    w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+    t_C = float(temperature_kelvin - 273.15)
+
+    # Easton, Mitchell & Wynne-Jones (1952) p. 799 exact cubic coefficients at 0, 10, 25, 50, 96 C
+    t_grid = np.array([0.0, 10.0, 25.0, 50.0, 96.0])
+    A_grid = np.array([0.9998, 0.9997, 0.9970, 0.9880, 0.9612])
+    B_grid = np.array([0.39939, 0.36790, 0.34672, 0.31382, 0.27652])
+    C_grid = np.array([0.01758, 0.06208, 0.06995, 0.09402, 0.11956])
+    D_grid = np.array([0.05470, 0.02954, 0.02885, 0.01910, 0.00000])
+
+    def eval_poly_at_idx(idx):
+        return A_grid[idx] + B_grid[idx] * w + C_grid[idx] * (w ** 2) + D_grid[idx] * (w ** 3)
+
+    rho_grid = np.array([eval_poly_at_idx(i) for i in range(len(t_grid))])
+
+    if t_C <= t_grid[0]:
+        slope = (rho_grid[1] - rho_grid[0]) / (t_grid[1] - t_grid[0])
+        d_g_cm3 = rho_grid[0] + slope * (t_C - t_grid[0])
+    elif t_C >= t_grid[-1]:
+        slope = (rho_grid[-1] - rho_grid[-2]) / (t_grid[-1] - t_grid[-2])
+        d_g_cm3 = rho_grid[-1] + slope * (t_C - t_grid[-1])
+    else:
+        d_g_cm3 = float(np.interp(t_C, t_grid, rho_grid))
+
+    return float(max(d_g_cm3 * 1000.0, 500.0))
+
+
+def calculate_h2o2_excess_volume(wt_percent, temperature_kelvin):
+    """
+    Calculates molar volume V_m, ideal molar volume V_m^id, excess molar volume V^E [cm^3/mol],
+    and percent volume contraction theta = -100 * V^E / V_m^id following
+    Giguere, Knop & Falk (1958), Can. J. Chem. 36, 883-895.
+    """
+    w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+    n_p = w / MW_H2O2
+    n_w = (1.0 - w) / 18.01528
+    x_p = n_p / (n_p + n_w) if (n_p + n_w) > 0 else 0.0
+    x_w = 1.0 - x_p
+
+    d_mix = calculate_h2o2_density(wt_percent, temperature_kelvin) / 1000.0  # g/cm^3
+    d_w0 = calculate_h2o2_density(0.0, temperature_kelvin) / 1000.0
+    d_p0 = calculate_h2o2_density(100.0, temperature_kelvin) / 1000.0
+
+    M_avg = x_w * 18.01528 + x_p * MW_H2O2
+    V_m = M_avg / d_mix
+    V_id = x_w * (18.01528 / d_w0) + x_p * (MW_H2O2 / d_p0)
+    V_E = V_m - V_id
+    theta_pct = -100.0 * V_E / V_id
+    return {
+        'x_H2O2': float(x_p),
+        'V_m_cm3_mol': float(V_m),
+        'V_id_cm3_mol': float(V_id),
+        'V_E_cm3_mol': float(V_E),
+        'contraction_pct': float(theta_pct),
+    }
+
+
 # # Example usage
 # print("Test cases:")
 # print(f"0 wt% at 298.15 K (25°C): {calculate_h2so4_density(0, 298.15)} kg/m³")
@@ -184,11 +251,12 @@ def get_thermal_properties(T_K, wt_percent, model='H2SO4'):
     """
     k_mix = get_liquid_thermal_conductivity(T_K, wt_percent, model=model)
     Cp_mix = get_liquid_cp(T_K, wt_percent, model=model)
-    rho_mix = (
-        calculate_hf_density(wt_percent, T_K)
-        if model == 'HF'
-        else calculate_h2so4_density(wt_percent, T_K)
-    )
+    if model == 'HF':
+        rho_mix = calculate_hf_density(wt_percent, T_K)
+    elif model == 'H2O2':
+        rho_mix = calculate_h2o2_density(wt_percent, T_K)
+    else:
+        rho_mix = calculate_h2so4_density(wt_percent, T_K)
     return k_mix / (rho_mix * Cp_mix)
 
 
@@ -203,6 +271,9 @@ def get_liquid_thermal_conductivity(T_K, wt_percent, model='H2SO4'):
 
     if model == 'HF':
         k_acid = 0.25 - 0.0005 * (T_K - 298.15)
+    elif model == 'H2O2':
+        # Schumb et al. (1955) / Merz et al. (EUCASS 2025): pure liquid H2O2 k_L ~ 0.56 W/(m·K) at 25 C
+        k_acid = 0.560 + 0.0007 * (T_K - 298.15)
     else:
         k_acid = 0.335 + 0.00025 * (T_K - 298.15)
 
@@ -212,15 +283,22 @@ def get_liquid_thermal_conductivity(T_K, wt_percent, model='H2SO4'):
 def get_liquid_cp(T_K, wt_percent, model='H2SO4'):
     """
     Calculates liquid specific heat capacity Cp_L [J/(kg·K)].
+    For H2O2-H2O, uses Giguere et al. (1955) Table II / Jildeh et al. (2019) Eq. B.3:
+      Cp_H2O2(25 C) = 2628 J/(kg·K) (0.628 cal/(g·K) = 21.35 cal/(mol·K)).
     """
     w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
     Cp_water = 4184.0
     if model == 'HF':
         Cp_acid = 2550.0 + 2.5 * (T_K - 298.15)
+        excess_cp = -650.0 * w * (1.0 - w)
+    elif model == 'H2O2':
+        Cp_acid = 2628.0 + 1.8 * (T_K - 298.15)
+        # Giguere et al. (1955) Table II slight negative excess specific heat
+        excess_cp = -115.0 * w * (1.0 - w)
     else:
         Cp_acid = 1380.0 + 1.85 * (T_K - 298.15)
+        excess_cp = -650.0 * w * (1.0 - w)
 
-    excess_cp = -650.0 * w * (1.0 - w)
     return float(max((1.0 - w) * Cp_water + w * Cp_acid + excess_cp, 1000.0))
 
 
@@ -229,6 +307,8 @@ def get_liquid_viscosity(T_K, wt_percent, model='H2SO4'):
     Calculates dynamic viscosity mu_L [Pa·s] of aqueous acid solution.
     For H2SO4, incorporates the Ota-San experimental 96 wt% temperature table
     and concentration scaling from pure water to concentrated acid.
+    For H2O2, calibrated to Phibbs & Giguere (1951), Can. J. Chem. 29, 173-181
+    and Saji et al. (2024), J. Mol. Liq. 401, 124530, Fig. 3.
     """
     w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
     T_C = float(T_K - 273.15)
@@ -238,6 +318,14 @@ def get_liquid_viscosity(T_K, wt_percent, model='H2SO4'):
     if model == 'HF':
         mu_acid = 2.4e-4 * np.exp(850.0 * ((1.0 / T_K) - (1.0 / 298.15)))
         return float(np.exp((1.0 - w) * np.log(mu_water) + w * np.log(mu_acid)))
+
+    if model == 'H2O2':
+        # Pure H2O2 viscosity: 1.819 mPa·s at 0 C, 1.249 mPa·s at 20 C, 1.155 mPa·s at 25 C (Phibbs & Giguere 1951)
+        mu_h2o2 = 1.155e-3 * np.exp(1690.0 * ((1.0 / T_K) - (1.0 / 298.15)))
+        # Phibbs & Giguere (1951) / Saji et al. (2024) H-bonding excess viscosity bump peaking at ~60-70 wt% H2O2
+        ln_mu_excess = 0.23 * w * (1.0 - w) * (1.0 + 0.45 * w) * (293.15 / max(T_K, 250.0))
+        mu_mix = np.exp((1.0 - w) * np.log(mu_water) + w * np.log(mu_h2o2) + ln_mu_excess)
+        return float(max(mu_mix, 1e-4))
 
     visc_96_mPas = np.array([
         21.0778, 18.1321, 15.7089, 13.6921, 11.9966, 10.5587, 9.33036, 8.27412,
@@ -269,6 +357,10 @@ def get_liquid_diffusivity(T_K, wt_percent, model='H2SO4'):
       - Nernst-Haskell ambipolar diffusivity for (H+, HF2-):
         D_NH(H+,HF2-) = 3.301e-9 m^2/s
       - Molecular undissociated HF diffusivity in water at 298.15 K: D_HF,mol^0 = 1.68e-9 m^2/s
+
+    For H2O2-H2O:
+      - Calibrated to Borggaard (1972) / van Stroe-Biezen et al. (1993) / Peralta & Odriozola (2023):
+        D(10 C) = 0.88e-9, D(20 C) = 1.35e-9, D(25 C) = 1.54e-9, D(30 C) = 1.75e-9, D(40 C) = 2.20e-9 m^2/s.
     """
     w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
     if model == 'HF':
@@ -282,6 +374,8 @@ def get_liquid_diffusivity(T_K, wt_percent, model='H2SO4'):
         # Weight between ionic ambipolar diffusion and molecular HF diffusion across concentration
         ion_frac = 0.25 * np.exp(-2.5 * w) + 0.15 * w * (1.0 - w)
         D_0_298 = ion_frac * (0.5 * D_nh_F + 0.5 * D_nh_HF2) + (1.0 - ion_frac) * D_mol_HF
+    elif model == 'H2O2':
+        D_0_298 = 1.54e-9 * (1.0 - 0.12 * w)
     else:
         D_0_298 = 2.02e-9
 
@@ -299,11 +393,12 @@ def get_liquid_ionic_conductivity(T_K, wt_percent, x_speciation=None, density_kg
     (calibrated to Darling 1964 experimental H2SO4 conductivity data).
     """
     if density_kg_m3 is None:
-        density_kg_m3 = (
-            calculate_hf_density(wt_percent, T_K)
-            if model == 'HF'
-            else calculate_h2so4_density(wt_percent, T_K)
-        )
+        if model == 'HF':
+            density_kg_m3 = calculate_hf_density(wt_percent, T_K)
+        elif model == 'H2O2':
+            density_kg_m3 = calculate_h2o2_density(wt_percent, T_K)
+        else:
+            density_kg_m3 = calculate_h2so4_density(wt_percent, T_K)
 
     mu_L = get_liquid_viscosity(T_K, wt_percent, model=model)
     mu_ref = 8.90e-4  # Water at 298.15 K [Pa·s]
@@ -353,7 +448,25 @@ def get_liquid_ionic_conductivity(T_K, wt_percent, x_speciation=None, density_kg
             ) * mobility_scale
             return float(max(kappa, 0.01))
 
+        elif model == 'H2O2' and len(x_spec) >= 6:
+            # species_H2O2 = ['H2O', 'H2O2', 'H3O+', 'HO2-', 'OH-', 'H3O2+']
+            M_vec = np.array([18.015, 34.0147, 19.018, 33.0067, 17.0073, 35.0227]) * 1e-3
+            avg_M = float(np.sum(x_spec * M_vec))
+            c_tot = density_kg_m3 / max(avg_M, 1e-6)  # mol/m^3
+            mobility_scale = ((mu_ref / mu_L) ** 0.80) * (1.0 + 0.016 * (T_K - 298.15))
+            # Trace ionic conductivity of ultra-pure H2O2-H2O (~1e-4 to 5e-4 S/m, peaking around 50-65 wt% H2O2)
+            kappa = c_tot * (
+                x_spec[2] * 0.03496
+                + x_spec[3] * 0.00550
+                + x_spec[4] * 0.01980
+                + x_spec[5] * 0.02200
+            ) * mobility_scale
+            return float(max(kappa, 1e-7))
+
     w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+    if model == 'H2O2':
+        kappa_298 = 3.5e-4 * w * (1.0 - w) + 5.5e-6
+        return float(max(kappa_298 * (1.0 + 0.018 * (T_K - 298.15)), 1e-7))
     kappa_298 = 380.0 * w * ((1.0 - 0.92 * w) ** 1.8) + 8.5 * (w ** 2) * (1.0 - w)
     return float(max(kappa_298 * (1.0 + 0.018 * (T_K - 298.15)), 0.01))
 
@@ -521,6 +634,62 @@ def get_psat_hf(T_system):
     P_pa = P_bar * 100000.0
     
     return P_pa
+
+
+def get_psat_h2o2(T_system, correlation='scatchard'):
+    """
+    Calculates the saturation vapor pressure of pure liquid Hydrogen Peroxide (H2O2) in Pascals (Pa).
+
+    Correlations:
+    - 'scatchard': Scatchard, Kavanagh & Ticknor (1952), J. Am. Chem. Soc. 74, 3715-3720, Eq. (8):
+          log10(P_mmHg) = 44.5760 - 4025.3 / T - 12.996 * log10(T) + 0.0046055 * T
+      (Gives P_sat(25 C) = 1.964 mmHg = 261.8 Pa; Normal boiling point T_b = 150.2 C = 423.35 K).
+    - 'manatt': Manatt & Manatt (2004), Chem. Eur. J. 10, 6540-6557, Eq. (11) (extended to Tc = 730.15 K):
+          log10(P_mmHg) = 30.39106 - 3622.309 / T - 7.75652 * log10(T) + 0.00195838 * T
+
+    Args:
+        T_system (float): Temperature in Kelvin.
+        correlation (str): 'scatchard' (default) or 'manatt'.
+
+    Returns:
+        float: Saturation vapor pressure in Pascals (Pa).
+    """
+    T = float(T_system)
+    if correlation == 'manatt':
+        log10_P_mmHg = 30.98269 - (3622.309 / T) - 7.75652 * np.log10(T) + 0.00195838 * T
+    else:
+        log10_P_mmHg = 44.5760 - (4025.3 / T) - 12.996 * np.log10(T) + 0.0046055 * T
+
+    P_mmHg = 10.0 ** log10_P_mmHg
+    return float(P_mmHg * 133.322368)
+
+
+def calculate_h2o2_decomposition_rate(T_system, wt_percent=50.0, mode='unstabilized_hydrothermal'):
+    """
+    Calculates the first-order liquid-phase thermal decomposition rate constant k_dec(T) [s^-1]
+    for H2O2(l) -> H2O(l) + 0.5 O2(g) (Delta H_dec = -23.44 kcal/mol = -98.07 kJ/mol, Giguere et al. 1955).
+
+    Modes:
+    - 'unstabilized_hydrothermal': Foustoukos et al. (2011), Geochim. Cosmochim. Acta 75, 1594-1607, Table 2:
+          k_dec(T) = A * exp(-Ea / (R * T)),   A = 728 s^-1, Ea = 45.1 kJ/mol
+      (Benchmarked against Lin et al. 1991 & Croiset et al. 1997 across 60-200 C).
+    - 'pH_dependent_inczedy': Incorporates the Inczedy & Erdey (1962) perhydroxyl [HO2-] maximum
+      around 60-65 wt% H2O2 where base-catalyzed homogeneous decomposition peaks.
+    - 'stabilized_semiconductor': High-purity stabilized H2O2 (Schumb et al. 1955; ~1e-3x hydrothermal rate).
+    """
+    T = float(T_system)
+    A_foust = 728.0
+    Ea_foust = 45100.0  # J/mol
+    k_base = A_foust * np.exp(-Ea_foust / (R * T))
+
+    if mode == 'pH_dependent_inczedy':
+        w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+        # Inczedy & Erdey (1962): [HO2-] peaks at 65 wt% H2O2
+        ho2_factor = 0.25 + 3.2 * (w ** 1.2) * ((1.0 - w) ** 0.85)
+        return float(k_base * ho2_factor)
+    elif mode == 'stabilized_semiconductor':
+        return float(k_base * 1e-3)
+    return float(k_base)
 
 
 def calculate_hf_vapor_association(T_K, P_Pa=101325.0, y_hf=1.0):

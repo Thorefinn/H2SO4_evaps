@@ -7,6 +7,7 @@ from properties import (
     get_liquid_viscosity,
     calculate_h2so4_density,
     calculate_hf_density,
+    calculate_h2o2_density,
 )
 
 
@@ -79,11 +80,12 @@ def liquid_mass_transfer_coefficient(
     rotating-disk Levich boundary layer (k_L,rot = 0.6205 * D_L^(2/3) * nu_L^(-1/6) * omega^(1/2)).
     """
     if rho_L is None:
-        rho_L = (
-            calculate_hf_density(wt_percent, T_K)
-            if model == "HF"
-            else calculate_h2so4_density(wt_percent, T_K)
-        )
+        if model == "HF":
+            rho_L = calculate_hf_density(wt_percent, T_K)
+        elif model == "H2O2":
+            rho_L = calculate_h2o2_density(wt_percent, T_K)
+        else:
+            rho_L = calculate_h2so4_density(wt_percent, T_K)
 
     D_L = get_liquid_diffusivity(T_K, wt_percent, model=model)
     mu_L = get_liquid_viscosity(T_K, wt_percent, model=model)

@@ -1,9 +1,16 @@
 import numpy as np
 from scipy.optimize import brentq, root
 from utils import h2so4_mole_fraction, thickness_to_volof_liquid
-from constants import comp_data, mol_H2SO4, mol_H2O, A, B, Tc, Pc, omega, kij, species_H2SO4, species_HF, mol_weight_hf
+from constants import comp_data, mol_H2SO4, mol_H2O, A, B, Tc, Pc, omega, kij, species_H2SO4, species_HF, species_H2O2, mol_weight_hf, mol_weight_h2o2
 from activity_parameters import params
-from reaction import calculate_sulfuric_equilibrium, rxn_equi, calculate_hf_equilibrium, calculate_hf_rxn_equi
+from reaction import (
+    calculate_sulfuric_equilibrium,
+    rxn_equi,
+    calculate_hf_equilibrium,
+    calculate_hf_rxn_equi,
+    calculate_h2o2_equilibrium,
+    calculate_h2o2_rxn_equi,
+)
 from activity_eNRTL_and_PDH import eNRTL_activity_coefficients
 from vapour_pressure import get_psat_h2so4_extended, get_psat_water, wilsons_equation_k, rachford_rice_psi, antoine_pressure_H2O, get_psat_h20_yaws
 from properties import (
@@ -11,8 +18,10 @@ from properties import (
     MW_H2O,
     MW_H2SO4,
     MW_HF,
+    MW_H2O2,
     calculate_pure_pr_parameters,
     get_psat_hf,
+    get_psat_h2o2,
     calculate_hf_vapor_association,
 )
 import matplotlib.pyplot as plt
@@ -37,6 +46,10 @@ def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system,
         MW_acid = MW_HF
         comp_acid = 'HF'
         species = species_HF
+    elif model == 'H2O2':
+        MW_acid = MW_H2O2
+        comp_acid = 'H2O2'
+        species = species_H2O2
     else:
         raise ValueError(f"Unknown model: {model}")
 
@@ -62,6 +75,10 @@ def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system,
         K_eq_vals = calculate_hf_rxn_equi(T_system)
         spec_dict = calculate_hf_equilibrium(K_eq_vals, x_acid, x_water, T_system=T_system)
         P_sat_acid = get_psat_hf(T_system)
+    elif model == 'H2O2':
+        K_eq_vals = calculate_h2o2_rxn_equi(T_system)
+        spec_dict = calculate_h2o2_equilibrium(K_eq_vals, x_acid, x_water, T_system=T_system)
+        P_sat_acid = get_psat_h2o2(T_system)
 
     P_sat_H2O = get_psat_water(T_system)
 
@@ -101,6 +118,12 @@ def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system,
         # ((HF)_1, (HF)_2, (HF)_6, (HF)_8) and compressibility factor Z_ch are computed explicitly.
         phi_gas = np.array([1.0, 1.0])
         vap_assoc = calculate_hf_vapor_association(T_system, P_system, y_norm[0])
+    elif model == 'H2O2':
+        # In the H2O2-H2O Scatchard, Kavanagh & Ticknor (1952) / Manatt & Manatt (2004)
+        # Redlich-Kister formulation, the vapor-to-saturation fugacity ratio (phi_i^V / phi_i^sat ~ 1.0)
+        # is embedded in the pure-liquid Raoult reference state so that P_i = y_i * P = f_i^L.
+        phi_gas = np.array([1.0, 1.0])
+        vap_assoc = None
     else:
         Tc_arr = np.array([comp_data[comp_acid]['Tc'], comp_data['H2O']['Tc']])
         Pc_arr = np.array([comp_data[comp_acid]['Pc'], comp_data['H2O']['Pc']])
@@ -139,7 +162,12 @@ def initial_condition(mass_percentage_H2SO4, V_liq_guess, P_system, T_system, mo
     Computes initial guess for VLCE flash calculation using Wilson's K-value correlation
     and Rachford-Rice phase split.
     """
-    comp_acid = 'HF' if model == 'HF' else 'H2SO4'
+    if model == 'HF':
+        comp_acid = 'HF'
+    elif model == 'H2O2':
+        comp_acid = 'H2O2'
+    else:
+        comp_acid = 'H2SO4'
     mole_frac = h2so4_mole_fraction(mass_percentage_H2SO4, T_system, model=model)
 
     k_acid = wilsons_equation_k(
@@ -321,10 +349,10 @@ def solve_bubble_point_temperature(x_target, P_system, model='H2SO4', return_y=F
     using the iso-fugacity condition:
         sum_i y_i(T) = sum_i [ x_{i,free}(T) * gamma_i(T) * P_i^{sat}(T) / (phi_i^V(T, P, y) * P) ] = 1.0
 
-    Supports dynamic switching between H2SO4 and HF models.
+    Supports dynamic switching between H2SO4, HF, and H2O2 models.
     If return_y is True, returns (T_bub, y_equil). Otherwise returns T_bub.
     """
-    if model not in ('H2SO4', 'HF'):
+    if model not in ('H2SO4', 'HF', 'H2O2'):
         raise ValueError(f"Unknown model: {model}")
 
     x_acid = float(np.clip(x_target[0], 0.0, 1.0))
@@ -342,14 +370,15 @@ def solve_bubble_point_temperature(x_target, P_system, model='H2SO4', return_y=F
         except ValueError:
             return (None, None) if return_y else None
 
-    # Pure HF endpoint (x_water -> 0)
-    if model == 'HF' and x_water <= 1e-12:
-        def pure_hf_err(T):
+    # Pure HF or pure H2O2 endpoint (x_water -> 0)
+    if model in ('HF', 'H2O2') and x_water <= 1e-12:
+        def pure_acid_err(T):
             thermo = _evaluate_thermo_state(1.0, 0.0, 1.0, 0.0, T, P_system, model=model)
             y_a = (thermo['P_sat_acid']) / (thermo['phi_gas'][0] * P_system)
             return y_a - 1.0
         try:
-            T_sol = brentq(pure_hf_err, 220.0, 460.0, xtol=1e-3)
+            T_max_pure = 460.0 if model == 'HF' else 725.0
+            T_sol = brentq(pure_acid_err, 220.0, T_max_pure, xtol=1e-3)
             return (T_sol, np.array([1.0, 0.0])) if return_y else T_sol
         except ValueError:
             return (None, None) if return_y else None
@@ -372,7 +401,7 @@ def solve_bubble_point_temperature(x_target, P_system, model='H2SO4', return_y=F
         last_y['y'] = y_curr
         return (y_real_acid + y_real_H2O) - 1.0
 
-    T_min = 240.0 if model == 'HF' else 273.16
+    T_min = 240.0 if model == 'HF' else 260.0
     T_max = 460.0 if model == 'HF' else 700.0
 
     try:
@@ -392,6 +421,8 @@ def generate_Txy_diagram(P_system, num_x_len, model='H2SO4'):
         MW_acid = MW_H2SO4
     elif model == 'HF':
         MW_acid = MW_HF
+    elif model == 'H2O2':
+        MW_acid = MW_H2O2
     else:
         raise ValueError(f"Unknown model: {model}")
 

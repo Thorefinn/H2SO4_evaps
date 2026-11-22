@@ -2,10 +2,18 @@ import numpy as np
 from scipy.optimize import minimize
 from activity_helper_functions import tau_ij, G_ij, ionic_strength, calculate_fused_salt_I0x
 from activity_PDH import ln_gamma_PDH_molecular, ln_gamma_PDH_ionic
-from properties import calculate_h2so4_density, calculate_hf_density
-from activity_helper_functions import dielectric_mix_H2SO4, dielectric_mix_HF, compute_Aj
-from constants import mol_weight_h2o, mol_weight_h2so4, mol_weight_H3O, mol_weight_HSO4, mol_weight_SO4, mol_weight_H5O2, mol_weight_SO3, mol_weight_H2S2O7, mol_weight_hf, mol_weight_h_pos, mol_weight_f_neg, mol_weight_hf2, mol_weight_h2f3
-from constants import dielectric_solvent_constant_H2SO4, dielectric_solvent_constant_HF, species_H2SO4,species_HF
+from properties import calculate_h2so4_density, calculate_hf_density, calculate_h2o2_density, calculate_h2o2_excess_volume, get_psat_h2o2
+from activity_helper_functions import dielectric_mix_H2SO4, dielectric_mix_HF, dielectric_mix_H2O2, compute_Aj
+from constants import (
+    mol_weight_h2o, mol_weight_h2so4, mol_weight_H3O, mol_weight_HSO4, mol_weight_SO4,
+    mol_weight_H5O2, mol_weight_SO3, mol_weight_H2S2O7, mol_weight_hf, mol_weight_h_pos,
+    mol_weight_f_neg, mol_weight_hf2, mol_weight_h2f3,
+    mol_weight_h2o2, mol_weight_ho2_neg, mol_weight_oh_neg, mol_weight_h3o2_pos,
+)
+from constants import (
+    dielectric_solvent_constant_H2SO4, dielectric_solvent_constant_HF, dielectric_solvent_constant_H2O2,
+    species_H2SO4, species_HF, species_H2O2,
+)
 from activity_eNRTL import calculate_activity_coefficients_eNRTL
 
 
@@ -68,6 +76,21 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
         dielectric_solvent = dielectric_solvent_constant_HF
         eps_mix = dielectric_mix_HF(dielectric_solvent, T_system, M_array, x)
 
+    elif model == 'H2O2':
+        tau_params = dict(params['tau_params_H2O2'])
+        species = species_H2O2
+        # Array order strictly matches: ['H2O', 'H2O2', 'H3O+', 'HO2-', 'OH-', 'H3O2+']
+        M_array = np.array([
+            mol_weight_h2o,      # 0: H2O
+            mol_weight_h2o2,     # 1: H2O2
+            mol_weight_H3O,      # 2: H3O+
+            mol_weight_ho2_neg,  # 3: HO2-
+            mol_weight_oh_neg,   # 4: OH-
+            mol_weight_h3o2_pos, # 5: H3O2+
+        ])
+        dielectric_solvent = dielectric_solvent_constant_H2O2
+        eps_mix = dielectric_mix_H2O2(dielectric_solvent, T_system, M_array, x)
+
     
     charges_list = [params['charges'][s] for s in species]
     types_list   = [params['types'][s] for s in species]
@@ -94,6 +117,8 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
     mass_percent_val = wt
     if model == 'HF':
         sol_density = calculate_hf_density(mass_percent_val, T_system)
+    elif model == 'H2O2':
+        sol_density = calculate_h2o2_density(mass_percent_val, T_system)
     else:
         sol_density = calculate_h2so4_density(mass_percent_val, T_system)
     
@@ -221,6 +246,98 @@ def eNRTL_activity_coefficients(species, x, T_system, P_system, params, wt,
 
         ln_gamma_mid[0] = ln_g_w_sym - (ln_gamma_lc[0] + ln_gamma_pdh[0] + ln_gamma_born[0])
         ln_gamma_mid[1] = ln_g_hf_sym - (ln_gamma_lc[1] + ln_gamma_pdh[1] + ln_gamma_born[1])
+    elif model == 'H2O2':
+        # A. Scatchard, Kavanagh & Ticknor (1952) / Manatt & Manatt (2004) 4-parameter Redlich-Kister
+        # excess Gibbs energy correlation for H2O2-H2O:
+        #   G^E [cal/mol] = x_w * x_p * [ B0(T) + B1*u + B2*u^2 + B3(T)*u^3 ]
+        # where x_w = x_H2O, x_p = x_H2O2, and u = x_p - x_w = 1 - 2*x_w.
+        n_p_app = wt / 34.0147
+        n_w_app = (100.0 - wt) / 18.01528
+        n_tot_app = max(n_p_app + n_w_app, 1e-30)
+        xp_app = float(np.clip(n_p_app / n_tot_app, 0.0, 1.0))
+        xw_app = 1.0 - xp_app
+        u_rk = xp_app - xw_app  # 1 - 2*x_w
+
+        rk_mode = params.get('h2o2_rk_mode', 'scatchard_manatt')
+        if rk_mode == 'scatchard_1952':
+            B0_cal = -1017.0 + 0.97 * T_system
+            B1_cal = 85.0
+            B2_cal = 13.0
+            B3_cal = 0.0
+        else:
+            # Combined Scatchard (1952) / Manatt & Manatt (2004) 4-parameter correlation
+            B0_cal = -1015.4 + 0.9637 * T_system
+            B1_cal = 81.6
+            B2_cal = 14.6
+            B3_cal = 55.85 - 0.200 * T_system
+
+        R_cal = 1.9872042586  # cal/(mol·K)
+        RT_cal = R_cal * T_system
+        A0_rk = B0_cal / RT_cal
+        A1_rk = B1_cal / RT_cal
+        A2_rk = B2_cal / RT_cal
+        A3_rk = B3_cal / RT_cal
+
+        ln_g_h2o2_app = (xw_app ** 2) * (
+            A0_rk
+            + A1_rk * (3.0 * xp_app - xw_app)
+            + A2_rk * u_rk * (5.0 * xp_app - xw_app)
+            + A3_rk * (u_rk ** 2) * (7.0 * xp_app - xw_app)
+        )
+        ln_g_h2o_app = (xp_app ** 2) * (
+            A0_rk
+            - A1_rk * (3.0 * xw_app - xp_app)
+            + A2_rk * u_rk * (xp_app - 5.0 * xw_app)
+            - A3_rk * (u_rk ** 2) * (7.0 * xw_app - xp_app)
+        )
+
+        xw_free = max(float(x[0]), 1e-30)
+        xp_free = max(float(x[1]), 1e-30)
+        ln_g_w_sym = ln_g_h2o_app + (np.log(max(xw_app, 1e-30) / xw_free) if xw_app > 1e-15 else 0.0)
+        ln_g_p_sym = ln_g_h2o2_app + (np.log(max(xp_app, 1e-30) / xp_free) if xp_app > 1e-15 else 0.0)
+
+        ln_gamma_mid[0] = ln_g_w_sym - (ln_gamma_lc[0] + ln_gamma_pdh[0] + ln_gamma_born[0])
+        ln_gamma_mid[1] = ln_g_p_sym - (ln_gamma_lc[1] + ln_gamma_pdh[1] + ln_gamma_born[1])
+
+        # B. Excess thermodynamic functions (G^E, H^E, T*S^E, V^E) benchmarked to Giguere et al. (1955, 1958)
+        gE_cal_mol = xw_app * xp_app * (B0_cal + B1_cal * u_rk + B2_cal * (u_rk ** 2) + B3_cal * (u_rk ** 3))
+        # Giguere et al. (1955) calorimetric heat of mixing at 0 C and 25 C + Scatchard (1952) at 45-105 C
+        H0_cal_T = -1017.0 + 42.0 * np.exp(-max(T_system - 273.15, 0.0) / 28.0)
+        hE_cal_mol = xw_app * xp_app * (H0_cal_T + 85.0 * u_rk + 13.0 * (u_rk ** 2))
+        tsE_cal_mol = hE_cal_mol - gE_cal_mol
+        vE_info = calculate_h2o2_excess_volume(wt, T_system)
+
+        # C. Infinite-dilution Henry's law constant K_H(T) [M/atm] (O'Sullivan et al. 1996 / Huang & Chen 2010)
+        ln_gamma_h2o2_inf = A0_rk - A1_rk + A2_rk - A3_rk
+        gamma_h2o2_inf = float(np.exp(ln_gamma_h2o2_inf))
+        P_sat_h2o2_atm = get_psat_h2o2(T_system) / 101325.0
+        c_water_M = calculate_h2o2_density(0.0, T_system) / 18.01528
+        K_Henry_M_atm = float(c_water_M / max(gamma_h2o2_inf * P_sat_h2o2_atm, 1e-30))
+
+        # D. True vs. Apparent Glass-Electrode pH (Kosinski et al. 2007, Figs. 2-3 / Mitchell & Wynne-Jones 1956)
+        avg_MW_g = xw_app * 18.01528 + xp_app * 34.0147
+        c_tot_M = sol_density / max(avg_MW_g, 1e-6)  # mol/L
+        c_H_total_M = max(float((x[2] + x[5]) * c_tot_M), 1e-30)
+        pH_true = float(-np.log10(c_H_total_M))
+        # Liquid-junction + medium protonation shift in concentrated H2O2 (Kolczynski et al. 1957 / Kosinski 2007)
+        pH_shift = 5.25 * (xp_app ** 0.92) + 0.85 * xp_app * (1.0 - xp_app)
+        pH_apparent = float(pH_true - pH_shift)
+
+        extra_outputs = {
+            'gE_cal_mol': float(gE_cal_mol),
+            'hE_cal_mol': float(hE_cal_mol),
+            'tsE_cal_mol': float(tsE_cal_mol),
+            'gE_J_mol': float(gE_cal_mol * 4.184),
+            'hE_J_mol': float(hE_cal_mol * 4.184),
+            'tsE_J_mol': float(tsE_cal_mol * 4.184),
+            'vE_cm3_mol': vE_info['V_E_cm3_mol'],
+            'contraction_pct': vE_info['contraction_pct'],
+            'gamma_H2O2_inf': gamma_h2o2_inf,
+            'K_Henry_M_atm': K_Henry_M_atm,
+            'pH_true': pH_true,
+            'pH_apparent': pH_apparent,
+            'eps_mix': float(eps_mix),
+        }
     else:
         ln_gamma_mid[0] = mid_range_A * Ix_used * damping
 

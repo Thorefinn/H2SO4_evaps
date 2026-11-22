@@ -189,6 +189,39 @@ def dielectric_mix_HF(dielectric_dict, T_system, M_array, x_array):
     return num / den
 
 
+def dielectric_mix_H2O2(dielectric_dict, T_system, M_array, x_array):
+    """
+    Calculate mixed-solvent dielectric constant of H2O2-H2O mixtures.
+    Incorporates pure-component temperature dependence and the Gross & Taylor (1950),
+    J. Am. Chem. Soc. 72, 2075-2080 excess dielectric polarization term (+6.2 * w * (1 - w)).
+    """
+    x_H2O = float(x_array[0])
+    x_H2O2 = float(x_array[1])
+
+    M_H2O = float(M_array[0])
+    M_H2O2 = float(M_array[1])
+
+    def get_eps(comp, T):
+        p = dielectric_dict[comp]
+        return p['A'] + p['B'] * ((1.0 / T) - (1.0 / p['C']))
+
+    eps_H2O = get_eps("H2O", T_system)
+    eps_H2O2 = get_eps("H2O2", T_system)
+
+    m_w = x_H2O * M_H2O
+    m_p = x_H2O2 * M_H2O2
+    den = m_w + m_p
+    if den < 1e-20:
+        return eps_H2O
+
+    w_p = m_p / den
+    w_w = 1.0 - w_p
+    eps_id = w_w * eps_H2O + w_p * eps_H2O2
+    # Gross & Taylor (1950) positive dielectric deviation in H2O2-H2O mixtures
+    eps_excess = 6.2 * w_w * w_p * (298.15 / max(T_system, 250.0))
+    return float(max(eps_id + eps_excess, 5.0))
+
+
 
 def compute_Aj(T_system, v_mix, eps_mix):
     """
