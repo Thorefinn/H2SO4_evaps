@@ -94,13 +94,14 @@ def validate_multi_temperature_evaporation():
     sm.set_array([])
     fig.colorbar(sm, ax=ax2, label="Temperature (K)")
 
-    ax1.set_xlim(0, 250)
+    t_window = min(max(res[2] for res in results), 900.0)
+    ax1.set_xlim(0, t_window)
     ax1.set_xlabel("Time (s)", fontsize=12)
     ax1.set_ylabel("Liquid Mole Fraction H₂O", fontsize=12)
     ax1.set_title("Time Evolution of Liquid H₂O Mole Fraction", fontsize=13)
     ax1.grid(True, linestyle="--", alpha=0.6)
 
-    ax2.set_xlim(0, 250)
+    ax2.set_xlim(0, t_window)
     ax2.set_xlabel("Time (s)", fontsize=12)
     ax2.set_ylabel("H₂SO₄ Concentration (wt%)", fontsize=12)
     ax2.set_title("Time Evolution of Acid Weight % (80 -> 96 wt%)", fontsize=13)
@@ -112,8 +113,7 @@ def validate_multi_temperature_evaporation():
     plt.close()
     print(f"  Saved: {out_evol}")
 
-    # Build 2D Regular Grid over active evaporation window (0 to 250 s) for Heatmaps
-    t_window = min(max(res[2] for res in results), 250.0)
+    # Build 2D Regular Grid over active evaporation window for Heatmaps
     time_grid = np.linspace(0.0, t_window, 200)
     n_T = len(T_system_list)
     n_t = len(time_grid)
@@ -295,6 +295,25 @@ def validate_sensitivity_heatmap():
     plt.savefig(out_path, dpi=300)
     plt.close()
     print(f"  Saved: {out_path}")
+
+
+def test_wafer_geometry_and_coupled_thermal_evaporation():
+    """Pytest: Verify exact circular wafer area scaling (pi*d^2/4), diameter scaling, and evaporative cooling."""
+    from utils import h2so4_mole_fraction
+
+    s_300 = h2so4_mole_fraction(80.0, 298.15, thickness=0.00025, model="H2SO4", diameter=0.30)
+    s_150 = h2so4_mole_fraction(80.0, 298.15, thickness=0.00025, model="H2SO4", diameter=0.15)
+    assert np.isclose(s_300["volume_m3"], 0.25 * np.pi * (0.30 ** 2) * 0.00025, rtol=1e-9)
+    assert np.isclose(s_300["moles_H2SO4"] / s_150["moles_H2SO4"], 4.0, rtol=1e-9)
+
+    _, _, t_iso, _, _ = linking_scale(
+        80.0, 443.15, 101325.0, 0.30, 96.0, 5.0, 100.0, model="H2SO4", thermal_mode="isothermal", return_diagnostics=True
+    )
+    _, _, t_cpl, _, diag_cpl = linking_scale(
+        80.0, 443.15, 101325.0, 0.30, 96.0, 5.0, 100.0, model="H2SO4", thermal_mode="coupled", h_chuck=300.0, return_diagnostics=True
+    )
+    assert t_cpl > t_iso, "Evaporative cooling must lengthen drying time relative to isothermal clamping"
+    assert np.min(diag_cpl["liquid_temp_K"]) < 443.15 - 0.5, "Coupled thermal film must exhibit evaporative cooling"
 
 
 if __name__ == "__main__":

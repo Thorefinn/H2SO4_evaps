@@ -76,13 +76,13 @@ def _solve_so3_h2o_speciation(x_so3_apparent, K_vals, T=298.15, use_activity=Fal
         if use_activity:
             try:
                 res_dict = eNRTL_activity_coefficients(
-                    species_H2SO4, x_true_calc, T, 101325.0, params, current_wt, born_scale=387.2, mid_range_A=3.22, model="H2SO4"
+                    species_H2SO4, x_true_calc, T, 101325.0, params, current_wt, mid_range_A=0, model="H2SO4"
                 )
-                gamma_new = np.exp(np.clip(res_dict["ln_gamma"], -30.0, 30.0))
-                if np.max(np.abs(gamma_new - gamma)) < 1e-4 and iteration > 0:
+                gamma_new = np.exp(np.clip(res_dict["ln_gamma"], -40.0, 40.0))
+                if np.max(np.abs(gamma_new - gamma)) < 1e-5 and iteration > 0:
                     gamma = gamma_new
                     break
-                gamma = 0.5 * gamma + 0.5 * gamma_new
+                gamma = 0.45 * gamma + 0.55 * gamma_new
             except Exception:
                 pass
         initial_guess = sol.x
@@ -127,38 +127,6 @@ def validate_speciation_vs_x_so3():
     plt.savefig(out_ideal, dpi=300)
     plt.close()
     print(f"  Saved: {out_ideal}")
-
-    # 1B: Suppressed K1/K2 Speciation (Cell 89)
-    K_supp = np.exp(A + (B / T))
-    K_supp[0] *= 0.23
-    K_supp[1] *= 0.10
-    results_supp = []
-    last_guess = None
-    for x2 in x2_range:
-        x_eq, last_guess = _solve_so3_h2o_speciation(x2, K_supp, T=T, use_activity=False, initial_guess_log=last_guess)
-        results_supp.append(x_eq)
-    results_supp = np.array(results_supp)
-
-    plt.figure(figsize=(9, 6.5))
-    for i in range(8):
-        y_data = results_supp[:, i]
-        mask = (y_data > 1e-20) & (~np.isnan(y_data))
-        if np.any(mask):
-            plt.plot(x2_range[mask], y_data[mask], label=labels[i], color=colors[i], linewidth=2)
-
-    plt.yscale("log")
-    plt.ylim(0.001, 1.1)
-    plt.xlim(0.0, 1.0)
-    plt.xlabel(r"$x_{\mathrm{SO}_3}$ (apparent mole fraction)", fontsize=12)
-    plt.ylabel(r"$x$ (true mole fraction)", fontsize=12)
-    plt.title(f"Refined Speciation Profile (Suppression=0.23) at T = {T} K", fontsize=13)
-    plt.legend(bbox_to_anchor=(1.02, 1), loc="upper left")
-    plt.grid(True, which="both", linestyle="--", alpha=0.3)
-    plt.tight_layout()
-    out_supp = os.path.join(MEDIA_DIR, "h2so4_speciation_coupled_activity_298K.png")
-    plt.savefig(out_supp, dpi=300)
-    plt.close()
-    print(f"  Saved: {out_supp}")
 
 
 # ==============================================================================
@@ -354,6 +322,22 @@ def validate_2d_speciation_heatmaps():
     plt.savefig(out_comp, dpi=300)
     plt.close()
     print(f"  Saved: {out_comp}")
+
+
+def test_h2so4_speciation_electroneutrality_and_mass_balance():
+    """Pytest: Verify electroneutrality and elemental conservation in coupled H2SO4 speciation."""
+    for wt in [5.0, 40.0, 80.0, 96.0, 99.0]:
+        for T_K in [298.15, 423.15]:
+            mf = h2so4_mole_fraction(wt, T_K, model="H2SO4")
+            sp = calculate_sulfuric_equilibrium(
+                rxn_equi(A, B, T_K), mf["moles_H2SO4"], mf["moles_H2O"], T_system=T_K, use_activity=True
+            )
+            x_sum = sum(sp.values())
+            assert abs(x_sum - 1.0) < 1e-8
+            charge_net = (sp["H3O+"] + sp["H5O2+"]) - (sp["HSO4-"] + 2.0 * sp["SO4--"])
+            assert abs(charge_net) < 1e-9, f"Electroneutrality violated at {wt} wt%: {charge_net:.2e}"
+    validate_speciation_vs_x_so3()
+    validate_temperature_sweep_and_96wt()
 
 
 if __name__ == "__main__":

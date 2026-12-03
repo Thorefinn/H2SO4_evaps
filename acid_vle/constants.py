@@ -33,6 +33,12 @@ mol_weight_ho2_neg  = 33.0067 / 1000 # kg/mol (HO2- / OOH-)
 mol_weight_oh_neg   = 17.0073 / 1000 # kg/mol (OH-)
 mol_weight_h3o2_pos = 35.0227 / 1000 # kg/mol (H3O2+)
 
+# properties Caro's acid / SPM ('H2SO5':'m', 'HSO5-':'a', 'SO5--':'a', 'O2':'m')
+mol_weight_h2so5     = 114.0784 / 1000 # kg/mol (H2SO5, peroxymonosulfuric acid)
+mol_weight_hso5_neg  = 113.0704 / 1000 # kg/mol (HSO5-, peroxymonosulfate)
+mol_weight_so5_neg2  = 112.0624 / 1000 # kg/mol (SO5--, trace dianion, pKa2 = 9.4)
+mol_weight_o2        = 31.9988  / 1000 # kg/mol (O2)
+
 # Fuller-Schettler-Giddings diffusion volumes [cm^3/mol] for [Air, H2SO4, H2O]
 dif_vol = np.array([20.1, 51.96, 12.7])
 
@@ -70,6 +76,30 @@ comp_data = {
         "mol_weight": 34.0147 / 1000.0, # kg/mol
         "dif_vol": 18.54      # cm^3/mol (Fuller-Schettler-Giddings)
     },
+    "H2SO5": {
+        "Tc": 860.0,          # K (estimated group-contribution, Kyrki 1963 / DIPPR)
+        "Pc": 68.0e5,         # Pa
+        "omega": 0.510,
+        "MW": 114.0784,       # g/mol
+        "mol_weight": 114.0784 / 1000.0, # kg/mol
+        "dif_vol": 58.20      # cm^3/mol
+    },
+    "CARO": {
+        "Tc": 860.0,
+        "Pc": 68.0e5,
+        "omega": 0.510,
+        "MW": 114.0784,
+        "mol_weight": 114.0784 / 1000.0,
+        "dif_vol": 58.20
+    },
+    "O2": {
+        "Tc": 154.58,         # K
+        "Pc": 50.43e5,        # Pa
+        "omega": 0.022,
+        "MW": 31.9988,        # g/mol
+        "mol_weight": 31.9988 / 1000.0, # kg/mol
+        "dif_vol": 16.3       # cm^3/mol
+    },
     "Air": {
         "MW": 28.96,          # g/mol
         "mol_weight": 28.96 / 1000.0,   # kg/mol
@@ -85,6 +115,26 @@ num_components = len(components)
 species_H2SO4 = ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7']
 species_HF    = ['H2O', 'HF', 'H+', 'F-', 'HF2-', 'H2F3-']
 species_H2O2  = ['H2O', 'H2O2', 'H3O+', 'HO2-', 'OH-', 'H3O2+']
+species_CARO  = [
+    'H2O', 'H2SO4', 'H2O2', 'H2SO5',
+    'H3O+', 'HSO4-', 'SO4--', 'H5O2+',
+    'SO3', 'H2S2O7', 'H3O2+', 'HSO5-',
+]
+
+# Standard 298.15 K thermochemical formation properties for S-O-H / Caro's acid species
+# Sources: Wagman et al. (1982, NBS Tables); Steele & Appelman (1982, J. Chem. Thermodyn. 14, 337);
+# O'Hare, Basile & Appelman (1985, J. Chem. Thermodyn. 17, 473); Balej (1984); Ermakov et al. (2006).
+CARO_THERMO_DATA_298 = {
+    "H2O(l)":    {"dfH0_kJ_mol": -285.83, "dfG0_kJ_mol": -237.13, "S0_J_molK": 69.91,  "Cp0_J_molK": 75.29},
+    "H2O2(l)":   {"dfH0_kJ_mol": -187.78, "dfG0_kJ_mol": -120.35, "S0_J_molK": 109.60, "Cp0_J_molK": 89.10},
+    "H2O2(aq)":  {"dfH0_kJ_mol": -191.17, "dfG0_kJ_mol": -134.03, "S0_J_molK": 143.90, "Cp0_J_molK": 89.10},
+    "H2SO4(l)":  {"dfH0_kJ_mol": -813.99, "dfG0_kJ_mol": -690.00, "S0_J_molK": 156.90, "Cp0_J_molK": 138.91},
+    "HSO4-(aq)": {"dfH0_kJ_mol": -887.34, "dfG0_kJ_mol": -755.91, "S0_J_molK": 131.80, "Cp0_J_molK": -84.00},
+    "SO4--(aq)": {"dfH0_kJ_mol": -909.27, "dfG0_kJ_mol": -744.53, "S0_J_molK": 20.10,  "Cp0_J_molK": -293.00},
+    "HSO5-(aq)": {"dfH0_kJ_mol": -798.40, "dfG0_kJ_mol": -637.50, "S0_J_molK": 149.80, "Cp0_J_molK": -42.00, "E0_V": 1.82},
+    "H2SO5(l)":  {"dfH0_kJ_mol": -726.00, "dfG0_kJ_mol": -572.80, "S0_J_molK": 176.00, "Cp0_J_molK": 154.00},
+    "O2(g)":     {"dfH0_kJ_mol":    0.00, "dfG0_kJ_mol":    0.00, "S0_J_molK": 205.14, "Cp0_J_molK": 29.36},
+}
 
 # Reaction equilibrium constant parameters
 A = np.array([-3.898, -5.393, -1.741, -12.29, -6.307])
@@ -161,21 +211,54 @@ dielectric_solvent_constant_H2O2 = {
     }
 }
 
+# Dielectric Constants for the Ternary Caro's Acid / SPM (H2SO4-H2O2-H2SO5-H2O) System
+dielectric_solvent_constant_CARO = {
+    "H2O": {
+        "A": 78.51,
+        "B": 31989.4,
+        "C": 298.15
+    },
+    "H2SO4": {
+        "A": 101.0,
+        "B": 0.0,
+        "C": 298.15
+    },
+    "H2O2": {
+        "A": 70.7,
+        "B": 43990.0,
+        "C": 298.15
+    },
+    "H2SO5": {
+        "A": 92.0,
+        "B": 0.0,
+        "C": 298.15
+    },
+    "SO3": {
+        "A": 3.11,
+        "B": 0.0,
+        "C": 298.15
+    },
+    "H2S2O7": {
+        "A": 101.0,
+        "B": 0.0,
+        "C": 298.15
+    }
+}
+
 #####################################################################################
 
 
 
 
 # Physical geometry
-Length_plate = 0.06 # 6 cm 
+Length_plate = 0.06  # 6 cm
+diameter = np.sqrt((4.0 * (Length_plate ** 2)) / np.pi)  # Equivalent circular diameter for A = L^2
+area = 0.25 * np.pi * (diameter ** 2)
 
-diameter = np.sqrt(( Length_plate**2 ) / np.pi)
-area = np.pi * diameter**2
-
-
-T_air  = 273 + 25 # air temperature is 25 deg C. Heat balance not considered. 
-T = 473 # K
-P = 1.01325*100000 # Pa
+T_air = 298.15  # Ambient cleanroom air temperature [K] (25 deg C)
+RH = 0.01       # Ambient purge gas relative humidity (1% RH clean dry air)
+T = 473.15      # K
+P = 1.01325e5   # Pa
 
 # mol of water calc 
 mol_H2SO4 = 17.9/ 1000 # mol

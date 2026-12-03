@@ -2,23 +2,17 @@ import numpy as np
 import scipy.optimize as least_squares
 from scipy.optimize import root
 
-# This function calculates the equilibrium constant for the reaction given the temperature 
-# and the parameters A and B. The suppression_factor is applied to the first reaction to account 
-# for any suppression effects that may be present.
-def rxn_equi(A, B,T, suppression_factor=0.226): #0.2560 
-    '''
-    Calculate the reaction rate given the temperature.'
-    Arg:
-       A, B, T
-    Return: array
-    '''
-
+# Thermodynamic reaction equilibrium constants ln(K_i) = A_i + B_i / T (Que et al. 2011, Table 10)
+def rxn_equi(A, B, T, suppression_factor=1.0):
+    """
+    Calculate thermodynamic reaction equilibrium constants K_1..K_5 at temperature T [K].
+    Uses exact Que, Song & Chen (2011) Table 10 constants (suppression_factor=1.0)
+    when coupled with symmetric eNRTL + PDH + Born activity coefficients.
+    """
     K_vals = np.exp(A + (B / T))
-    
-    
-    K_vals[0] *= suppression_factor
-   #  K_vals[1] *= 0.1
-
+    if suppression_factor != 1.0:
+        K_vals = K_vals.copy()
+        K_vals[0] *= suppression_factor
     return K_vals
 
 import numpy as np
@@ -59,25 +53,33 @@ def calculate_hf_rxn_equi(T):
 #######################################################################################################################
 # Actually used in the main code
 # ## Full equilibrium solver with all species as unknowns with log-linear equations
-def calculate_sulfuric_equilibrium(K_vals, n_H2SO4_init, n_H2O_init, gamma_array=None):
+def _infer_temperature_from_h2so4_K(K_vals):
+    """Infers temperature T [K] from K_4(T) = exp(-12.29 + 14245.7 / T) when T_system is omitted."""
+    try:
+        return float(np.clip(14245.7 / (np.log(max(float(K_vals[3]), 1e-30)) + 12.29), 250.0, 900.0))
+    except Exception:
+        return 298.15
+
+
+def calculate_sulfuric_equilibrium(
+    K_vals,
+    n_H2SO4_init,
+    n_H2O_init,
+    gamma_array=None,
+    T_system=None,
+    use_activity=True,
+):
     """
-    Calculates the equilibrium mole fractions of all species given initial 
-    amounts of H2SO4 and H2O.
+    Calculates the self-consistent equilibrium mole fractions of all 8 species
+    in the H2SO4-H2O-SO3 liquid phase:
+        ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7']
 
-    Args:
-        K_vals (array): The calculated equilibrium constants [K1, K2, K3, K4, K5].
-        n_H2SO4_init (float): Initial moles (or mole fraction) of H2SO4.
-        n_H2O_init (float): Initial moles (or mole fraction) of H2O.
-        gamma_array (array, optional): Activity coefficients aligned with
-            ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7'].
-
-    Returns:
-        dict: A dictionary containing the equilibrium mole fractions of:
-              ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7']
+    Iterates chemical mass-action laws (R1-R5) with eNRTL + symmetric PDH
+    activity coefficients (Que, Song & Chen, 2011) unless `gamma_array` is explicitly
+    provided or `use_activity=False`.
     """
     species_names = ['H2O', 'H2SO4', 'H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'SO3', 'H2S2O7']
 
-    # Normalize initial inputs to O(1) total moles for numerical conditioning
     n_tot_in = float(n_H2SO4_init + n_H2O_init)
     if n_tot_in <= 1e-30:
         return {k: (1.0 if k == 'H2O' else 0.0) for k in species_names}
@@ -85,98 +87,116 @@ def calculate_sulfuric_equilibrium(K_vals, n_H2SO4_init, n_H2O_init, gamma_array
     n_acid = float(n_H2SO4_init) / n_tot_in
     n_water = float(n_H2O_init) / n_tot_in
 
-    # Edge case: Pure water (no sulfur present)
     if n_acid <= 1e-15:
         return {k: (1.0 if k == 'H2O' else 0.0) for k in species_names}
 
     target_S = n_acid
     target_H = (2.0 * n_acid) + (2.0 * n_water)
 
-    if gamma_array is None:
-        log_g = np.zeros(8)
+    if T_system is None:
+        T_eval = _infer_temperature_from_h2so4_K(K_vals)
     else:
+        T_eval = float(T_system)
+
+    m_acid_g = n_acid * 98.079
+    m_water_g = n_water * 18.01528
+    wt_est = (m_acid_g / max(m_acid_g + m_water_g, 1e-30)) * 100.0
+
+    if gamma_array is not None:
         log_g = np.log(np.maximum(np.asarray(gamma_array, dtype=float), 1e-30))
-
-    # 2. Define the System of Equations
-    def residuals(log_n):
-        log_n_clipped = np.clip(log_n, -140.0, 20.0)
-        n = np.exp(log_n_clipped)
-        n_total = np.sum(n)
-        log_x = log_n_clipped - np.log(n_total)
-
-        # Indices: 0:H2O, 1:H2SO4, 2:H3O+, 3:HSO4-, 4:SO4--, 5:H5O2+, 6:SO3, 7:H2S2O7
-        # True log-activities: ln(a_i) = ln(x_i) + ln(gamma_i)
-        la = log_x + log_g
-
-        # --- Equilibrium Laws (Log-Linear Form) ---
-        # R1: H2SO4 + H2O <-> HSO4- + H3O+
-        eq1 = la[3] + la[2] - la[1] - la[0] - np.log(K_vals[0])
-
-        # R2: HSO4- + H2O <-> SO4-- + H3O+
-        eq2 = la[4] + la[2] - la[3] - la[0] - np.log(K_vals[1])
-
-        # R3: H3O+ + H2O <-> H5O2+
-        eq3 = la[5] - la[2] - la[0] - np.log(K_vals[2])
-
-        # R4: SO3 + H2O <-> H2SO4
-        eq4 = la[1] - la[6] - la[0] - np.log(K_vals[3])
-
-        # R5: SO3 + H2SO4 <-> H2S2O7
-        eq5 = la[7] - la[6] - la[1] - np.log(K_vals[4])
-
-        # --- Conservation Laws (Normalized Linear Form) ---
-        calc_S = n[1] + n[3] + n[4] + n[6] + 2.0 * n[7]
-        eq_S = (calc_S - target_S) / max(target_S, 1e-30)
-
-        calc_H = 2.0 * n[0] + 2.0 * n[1] + 3.0 * n[2] + n[3] + 5.0 * n[5] + 2.0 * n[7]
-        eq_H = (calc_H - target_H) / max(target_H, 1e-30)
-
-        calc_charge = (n[2] + n[5]) - (n[3] + 2.0 * n[4])
-        eq_C = calc_charge / max(target_S, 1e-30)
-
-        return [eq1, eq2, eq3, eq4, eq5, eq_S, eq_H, eq_C]
-
-    # 3. Solve with physically consistent equilibrium initial guess
-    n0_w = max(n_water - min(n_acid, n_water) * 0.9, 1e-6)
-    n0_h3o = max(min(n_acid, n_water) * 0.9, 1e-12)
-    n0_hso4 = n0_h3o * 0.5
-    n0_so4 = n0_h3o * 0.25
-    n0_h5o2 = max(n0_h3o * K_vals[2] * n0_w, 1e-15)
-    if n_acid > 0.5:
-        n0_h2so4 = max(n_acid - n0_h3o, 1e-6)
+        couple_loop = False
+    elif use_activity:
+        from activity_eNRTL_and_PDH import eNRTL_activity_coefficients
+        from activity_parameters import params as _act_params
+        if n_acid < 0.05:
+            x_seed = np.array([1.0 - 3e-12, 0.0, 2e-13, 0.0, 1e-12, 1.8e-12, 0.0, 0.0])
+            log_g = eNRTL_activity_coefficients(
+                species_names, x_seed, T_eval, 101325.0, _act_params, wt_est, mid_range_A=0, model='H2SO4'
+            )['ln_gamma'].copy()
+        else:
+            log_g = np.zeros(8, dtype=float)
+        couple_loop = True
     else:
-        n0_h2so4 = max((n0_h3o * n0_hso4) / max(K_vals[0] * n0_w, 1e-30), 1e-25)
-    n0_so3 = max(n0_h2so4 / max(K_vals[3] * n0_w, 1e-30), 1e-45)
-    n0_h2s2o7 = max(K_vals[4] * n0_so3 * n0_h2so4, 1e-50)
-    initial_guess = np.log(np.array([
+        log_g = np.zeros(8, dtype=float)
+        couple_loop = False
+
+    lnK = np.log(np.maximum(np.asarray(K_vals, dtype=float), 1e-60))
+
+    def _solve_for_log_g(lg_vec, init_guess):
+        def residuals(log_n):
+            log_n_clipped = np.clip(log_n, -220.0, 15.0)
+            n = np.exp(log_n_clipped)
+            n_total = np.sum(n)
+            log_x = log_n_clipped - np.log(n_total)
+            la = log_x + lg_vec
+
+            eq1 = la[3] + la[2] - la[1] - la[0] - lnK[0]
+            eq2 = la[4] + la[2] - la[3] - la[0] - lnK[1]
+            eq3 = la[5] - la[2] - la[0] - lnK[2]
+            eq4 = la[1] - la[6] - la[0] - lnK[3]
+            eq5 = la[7] - la[6] - la[1] - lnK[4]
+
+            calc_S = n[1] + n[3] + n[4] + n[6] + 2.0 * n[7]
+            eq_S = (calc_S - target_S) / max(target_S, 1e-30)
+
+            calc_H = 2.0 * n[0] + 2.0 * n[1] + 3.0 * n[2] + n[3] + 5.0 * n[5] + 2.0 * n[7]
+            eq_H = (calc_H - target_H) / max(target_H, 1e-30)
+
+            calc_charge = (n[2] + n[5]) - (n[3] + 2.0 * n[4])
+            eq_C = calc_charge / max(target_S, 1e-30)
+            return [eq1, eq2, eq3, eq4, eq5, eq_S, eq_H, eq_C]
+
+        sol_lm = root(residuals, init_guess, method='lm')
+        if not sol_lm.success or np.max(np.abs(residuals(sol_lm.x))) > 1e-5:
+            sol_hyb = root(residuals, init_guess, method='hybr')
+            if np.max(np.abs(residuals(sol_hyb.x))) < np.max(np.abs(residuals(sol_lm.x))):
+                sol_lm = sol_hyb
+        if np.max(np.abs(residuals(sol_lm.x))) > 1e-4:
+            sol_fb = root(residuals, np.full(8, -5.0), method='lm')
+            if np.max(np.abs(residuals(sol_fb.x))) < np.max(np.abs(residuals(sol_lm.x))):
+                sol_lm = sol_fb
+        return sol_lm.x
+
+    n0_w = max(n_water - min(n_acid, n_water) * 0.95, 1e-6)
+    n0_h3o = max(min(n_acid, n_water) * 0.8, 1e-15)
+    n0_hso4 = n0_h3o * 0.8
+    n0_so4 = max(n0_h3o * 0.1, 1e-18)
+    n0_h5o2 = max(n0_h3o * 0.2, 1e-18)
+    n0_h2so4 = max(n_acid - n0_h3o, 1e-25)
+    n0_so3 = max(n0_h2so4 / max(float(K_vals[3]) * n0_w, 1e-30), 1e-40)
+    n0_h2s2o7 = max(float(K_vals[4]) * n0_so3 * n0_h2so4, 1e-48)
+    curr_guess = np.log(np.array([
         n0_w, n0_h2so4, n0_h3o, n0_hso4, n0_so4, n0_h5o2, n0_so3, n0_h2s2o7
     ]))
 
-    sol = root(residuals, initial_guess, method='hybr')
-    if not sol.success or np.max(np.abs(residuals(sol.x))) > 1e-5:
-        sol_lm = root(residuals, initial_guess, method='lm')
-        if np.max(np.abs(residuals(sol_lm.x))) < np.max(np.abs(residuals(sol.x))):
-            sol = sol_lm
-    if not sol.success or np.max(np.abs(residuals(sol.x))) > 1e-4:
-        sol_fallback = root(residuals, np.full(8, -5.0), method='lm')
-        if np.max(np.abs(residuals(sol_fallback.x))) < np.max(np.abs(residuals(sol.x))):
-            sol = sol_fallback
+    max_outer = 65 if couple_loop else 1
+    for _ in range(max_outer):
+        curr_guess = _solve_for_log_g(log_g, curr_guess)
+        n_curr = np.exp(np.clip(curr_guess, -220.0, 15.0))
+        x_curr = n_curr / np.sum(n_curr)
+        if not couple_loop:
+            break
+        lg_new = eNRTL_activity_coefficients(
+            species_names, x_curr, T_eval, 101325.0, _act_params, wt_est, mid_range_A=0, model='H2SO4'
+        )['ln_gamma']
+        if np.max(np.abs(lg_new - log_g)) < 1e-8:
+            log_g = lg_new
+            break
+        log_g = 0.45 * log_g + 0.55 * lg_new
 
-    # 4. Format Output
-    n_final = np.exp(np.clip(sol.x, -120.0, 20.0))
+    n_final = np.exp(np.clip(curr_guess, -220.0, 15.0))
     x_final = n_final / np.sum(n_final)
 
-    species_out = {
-        'H2O': x_final[0],
-        'H2SO4': x_final[1],
-        'H3O+': x_final[2],
-        'HSO4-': x_final[3],
-        'SO4--': x_final[4],
-        'H5O2+': x_final[5],
-        'SO3': x_final[6],
-        'H2S2O7': x_final[7]
+    return {
+        'H2O': float(x_final[0]),
+        'H2SO4': float(x_final[1]),
+        'H3O+': float(x_final[2]),
+        'HSO4-': float(x_final[3]),
+        'SO4--': float(x_final[4]),
+        'H5O2+': float(x_final[5]),
+        'SO3': float(x_final[6]),
+        'H2S2O7': float(x_final[7]),
     }
-    return species_out
     
 
 
@@ -455,8 +475,9 @@ def _eval_elmaazouzi_molal_gammas(m_vec, T):
         if z[i] == 0:
             ln_f_pdh[i] = scale_pdh * (2.0 * A_phi * (Ix**1.5) / (1.0 + rho * sIx))
         else:
-            ln_f_pdh[i] = -scale_pdh * A_phi * (z[i]**2) * (
-                (sIx / (1.0 + rho * sIx)) + (2.0 / rho) * np.log(1.0 + rho * sIx)
+            ln_f_pdh[i] = -scale_pdh * A_phi * (
+                ((z[i]**2) * sIx - 2.0 * (Ix**1.5)) / (1.0 + rho * sIx)
+                + (2.0 * (z[i]**2) / rho) * np.log(1.0 + rho * sIx)
             )
 
     ln_f_star = ln_g_sr + ln_f_pdh
@@ -712,3 +733,382 @@ def calculate_h2o2_equilibrium(K_vals, n_H2O2_init, n_H2O_init, T_system=298.15,
     c_tot_M = rho_g_L / avg_MW  # total mol/L
     molarity_out = {k: float(x_vec[i] * c_tot_M) for i, k in enumerate(['H2O', 'H2O2', 'H3O+', 'HO2-', 'OH-', 'H3O2+'])}
     return spec_out, molarity_out
+
+
+########################################### Caro's Acid / SPM 12-Species Equilibrium ###################################
+# References:
+# 1. A. N. Ermakov, I. K. Larin, Yu. N. Kozlov & A. P. Purmal', Russ. J. Phys. Chem. A 80(12) (2006) 1895-1901:
+#    K_1(298.15 K) = 8.0e-4 (H3O+ + H2O2 <=> H3O2+ + H2O); K_2(298.15 K) = 1.2e-2 (HSO4- + H2O2 <=> HSO5- + H2O).
+# 2. T. G. Monger & O. Redlich, J. Phys. Chem. 60(6) (1956) 797-799 (Raman & titration yields at 25-75 C).
+# 3. W. V. Steele & E. H. Appelman, J. Chem. Thermodyn. 14 (1982) 337-344; P. A. G. O'Hare et al. (1985) (dH_f0(HSO5-)).
+# 4. D. L. Ball & J. O. Edwards, J. Am. Chem. Soc. 78 (1956) 1125-1129 (pKa2(HSO5-) = 9.40 at 25 C).
+# 5. H. Que, Y. Song & C.-C. Chen, J. Chem. Eng. Data 56 (2011) 963-977, Table 10 (R1-R5 H2SO4-H2O-SO3 constants).
+
+
+def calculate_caro_rxn_equi(T):
+    """
+    Calculates the 8 symmetric mole-fraction equilibrium constants K_caro[0..7] at temperature T [K]
+    for the 12-species Caro's acid / SPM reactive electrolyte system:
+        species_CARO = ['H2O', 'H2SO4', 'H2O2', 'H2SO5', 'H3O+', 'HSO4-',
+                        'SO4--', 'H5O2+', 'SO3', 'H2S2O7', 'H3O2+', 'HSO5-']
+
+      (R1) H2SO4 + H2O  <=> H3O+ + HSO4-     (K_S1, Que et al. 2011 Table 10)
+      (R2) HSO4- + H2O  <=> H3O+ + SO4--     (K_S2, Que et al. 2011 Table 10)
+      (R3) H3O+  + H2O  <=> H5O2+            (K_S3, Que et al. 2011 Table 10)
+      (R4) SO3   + H2O  <=> H2SO4            (K_S4, Que et al. 2011 Table 10)
+      (R5) SO3   + H2SO4<=> H2S2O7           (K_S5, Que et al. 2011 Table 10)
+      (R6) H3O+  + H2O2 <=> H3O2+ + H2O      (K_P1_sym = K_1^Erm(T) / gamma_P^{inf,sym}(T))
+      (R7) H2SO5 + H2O  <=> H3O+ + HSO5-     (K_C1_sym = 3.5 * K_S1(T), strong monoprotic peracid)
+      (R8) HSO4- + H2O2 <=> HSO5- + H2O      (K_C2_sym = K_2^Erm(T) / gamma_P^{inf,sym}(T))
+    Also returns Ka2_molal(T) for HSO5- <=> H+ + SO5-- (pKa2 = 9.40 at 298.15 K, Ball & Edwards 1956).
+    """
+    from constants import A as _A_QUE, B as _B_QUE
+
+    R_gas = 8.314462618
+    T_eval = float(np.clip(T, 250.0, 750.0))
+    K_que = rxn_equi(_A_QUE, _B_QUE, T_eval)
+
+    # Pure-water infinite-dilution symmetric activity coefficient of H2O2 in the CARO eNRTL basis:
+    # tau('H2O','H2O2') = 0.145 - 149.1/T, tau('H2O2','H2O') = 0.349 - 350.0/T, alpha = 0.30, plus
+    # Scatchard/Manatt (2004) bridge at x_S -> 0 gives exact gamma_P^{inf,sym}(T) = exp((B0-B1+B2-B3)/(R_cal*T)):
+    R_cal = 1.9872042586
+    RT_cal = R_cal * T_eval
+    ln_gamma_P_inf_sym = (
+        (-1015.4 + 0.9637 * T_eval) - 81.6 + 14.6 - (55.85 - 0.200 * T_eval)
+    ) / RT_cal
+    gamma_P_inf_sym = float(np.exp(ln_gamma_P_inf_sym))
+
+    # (R6) Peroxonium ion formation: K_1(298.15 K) = 8.0e-4 (Ermakov et al. 2006 Eq. I),
+    # dH_10 = +17.57 kJ/mol (+4.2 kcal/mol, Evans & Uri 1949)
+    K1_erm = 8.0e-4 * np.exp((-17572.8 / R_gas) * ((1.0 / T_eval) - (1.0 / 298.15)))
+    K_P1_sym = float(K1_erm / max(gamma_P_inf_sym, 1e-30))
+
+    # (R7) First dissociation of Caro's acid: H2SO5 + H2O <=> H3O+ + HSO5-
+    # H2SO5 is a strong acid slightly stronger than H2SO4's first proton, so HSO5- dominates below 85 wt%
+    # while undissociated molecular H2SO5 grows above 85 wt% H2SO4 (Dalleska et al. 2000; Kyrki 1963):
+    K_C1_sym = float(3.5 * K_que[0])
+
+    # (R8) Caro's acid / peroxymonosulfate formation: HSO4-(aq) + H2O2(aq) <=> HSO5-(aq) + H2O(l)
+    # Ermakov et al. (2006) Eq. II: K_2(298.15 K) = 1.2e-2;
+    # Hess's law from Steele & Appelman (1982) + Wagman et al. (1982):
+    #   dH_r0 = dfH0(HSO5-, -798.40) + dfH0(H2O, -285.83) - dfH0(HSO4-, -887.34) - dfH0(H2O2(aq), -191.17)
+    #         = -5.72 kJ/mol (consistent with Ermakov 2006 p. 1899 <5% shift from 291-298 K and Monger & Redlich 1956!)
+    dH2_J_mol = -5720.0
+    K2_erm = 1.2e-2 * np.exp((-dH2_J_mol / R_gas) * ((1.0 / T_eval) - (1.0 / 298.15)))
+    K_C2_sym = float(K2_erm / max(gamma_P_inf_sym, 1e-30))
+
+    # Second dissociation HSO5- <=> H+ + SO5-- (Ball & Edwards 1956: pKa2 = 9.40 at 298.15 K)
+    Ka2_molal = float((10.0 ** (-9.40)) * np.exp((-18000.0 / R_gas) * ((1.0 / T_eval) - (1.0 / 298.15))))
+
+    return {
+        'K_array': np.array([
+            K_que[0], K_que[1], K_que[2], K_que[3], K_que[4],
+            K_P1_sym, K_C1_sym, K_C2_sym,
+        ], dtype=float),
+        'K1_ermakov': float(K1_erm),
+        'K2_ermakov': float(K2_erm),
+        'gamma_H2O2_inf_sym': gamma_P_inf_sym,
+        'Ka2_molal': Ka2_molal,
+        'dH_caro_rxn_J_mol': dH2_J_mol,
+    }
+
+
+def calculate_caro_equilibrium(
+    n_H2SO4_init,
+    n_H2O2_init,
+    n_H2O_init,
+    n_H2SO5_init=0.0,
+    T_system=298.15,
+    equilibrate_caro=True,
+    use_activity=True,
+    return_details=False,
+):
+    """
+    Calculates self-consistent equilibrium speciation of the 12-species Caro's acid / SPM
+    liquid phase:
+        ['H2O', 'H2SO4', 'H2O2', 'H2SO5', 'H3O+', 'HSO4-',
+         'SO4--', 'H5O2+', 'SO3', 'H2S2O7', 'H3O2+', 'HSO5-']
+
+    Supports TWO exact thermodynamic modes:
+      1. `equilibrate_caro=True` (Full Thermodynamic & Reaction Equilibrium):
+         Solves all 8 chemical mass-action laws (R1-R8) coupled with the 4 exact independent
+         elemental/charge conservation laws (Total Sulfur S, Total Hydrogen H, Non-Redundant
+         Active Peroxo-Oxygen O_act = O - 4*S - 0.5*H, and Electroneutrality).
+      2. `equilibrate_caro=False` (Sub-Microsecond Proton/Hydration Equilibrium for Kinetic ODEs):
+         Fixes total non-peroxo sulfate (`n_H2SO4_init`), total free/protonated peroxide
+         (`n_H2O2_init`), and total Caro family (`n_H2SO5_init`), solving the 7 fast proton &
+         hydration equilibria (R1-R7) + 5 exact family/H/charge conservation equations.
+    """
+    from constants import species_CARO
+    from activity_eNRTL_and_PDH import eNRTL_activity_coefficients
+    from activity_parameters import params as _act_params
+    from properties import calculate_caro_density
+
+    n_s_in = max(float(n_H2SO4_init), 0.0)
+    n_p_in = max(float(n_H2O2_init), 0.0)
+    n_w_in = max(float(n_H2O_init), 0.0)
+    n_c_in = max(float(n_H2SO5_init), 0.0)
+
+    n_tot_in = n_s_in + n_p_in + n_w_in + n_c_in
+    if n_tot_in <= 1e-30:
+        zero_dict = {k: (1.0 if k == 'H2O' else 0.0) for k in species_CARO}
+        return (zero_dict, {'molarity': zero_dict, 'zeta_caro': 0.0}) if return_details else zero_dict
+
+    # Normalize extensive feed moles to O(1) total input moles for numerical conditioning
+    ns0 = n_s_in / n_tot_in
+    np0 = n_p_in / n_tot_in
+    nw0 = n_w_in / n_tot_in
+    nc0 = n_c_in / n_tot_in
+
+    T_eval = float(np.clip(T_system, 250.0, 750.0))
+    k_info = calculate_caro_rxn_equi(T_eval)
+    K_arr = k_info['K_array']
+    lnK = np.log(np.maximum(K_arr, 1e-80))
+
+    # Exact elemental / family invariants:
+    S_tot = ns0 + nc0
+    O_peroxo_tot = np0 + nc0  # Exact linear combination O_tot - 4*S_tot - 0.5*H_tot (avoids cancellation!)
+    H_tot = 2.0 * nw0 + 2.0 * ns0 + 2.0 * np0 + 2.0 * nc0
+
+    # Pure binary H2O2-H2O limit when S_tot == 0
+    if S_tot <= 1e-18:
+        K_p_bin = calculate_h2o2_rxn_equi(T_eval)
+        sp_p = calculate_h2o2_equilibrium(K_p_bin, np0, nw0, T_system=T_eval)
+        s_p_sum = max(sum(sp_p.values()), 1e-30)
+        x_final = np.zeros(12, dtype=float)
+        x_final[0] = sp_p['H2O'] / s_p_sum
+        x_final[2] = sp_p['H2O2'] / s_p_sum
+        x_final[4] = sp_p['H3O+'] / s_p_sum
+        x_final[10] = sp_p['H3O2+'] / s_p_sum
+        x_final /= max(np.sum(x_final), 1e-30)
+        spec_dict = {species_CARO[i]: float(x_final[i]) for i in range(12)}
+        if not return_details:
+            return spec_dict
+        wt_p_only = (np0 * 34.0147 / max(np0 * 34.0147 + nw0 * 18.01528, 1e-30)) * 100.0
+        act_d = eNRTL_activity_coefficients(species_CARO, x_final, T_eval, 101325.0, _act_params, wt_p_only, model='CARO')
+        c_tot_M = act_d['c_tot_M']
+        mol_dict = {species_CARO[i]: float(x_final[i] * c_tot_M) for i in range(12)}
+        return spec_dict, {
+            'molarity': mol_dict,
+            'activity': act_d,
+            'zeta_caro': 0.0,
+            'SO5--_M': 0.0,
+            'K_info': k_info,
+            'n_equil_per_input_mol': 1.0,
+        }
+
+    # Pure binary H2SO4-H2O limit when O_peroxo_tot == 0
+    if O_peroxo_tot <= 1e-22:
+        sp_s = calculate_sulfuric_equilibrium(K_arr[:5], ns0, nw0, T_system=T_eval, use_activity=use_activity)
+        x_final = np.array([
+            sp_s['H2O'], sp_s['H2SO4'], 0.0, 0.0,
+            sp_s['H3O+'], sp_s['HSO4-'], sp_s['SO4--'], sp_s['H5O2+'],
+            sp_s['SO3'], sp_s['H2S2O7'], 0.0, 0.0,
+        ], dtype=float)
+        x_final /= max(np.sum(x_final), 1e-30)
+        spec_dict = {species_CARO[i]: float(x_final[i]) for i in range(12)}
+        if not return_details:
+            return spec_dict
+        wt_s_only = (ns0 * 98.079 / max(ns0 * 98.079 + nw0 * 18.01528, 1e-30)) * 100.0
+        act_d = eNRTL_activity_coefficients(species_CARO, x_final, T_eval, 101325.0, _act_params, wt_s_only, model='CARO')
+        s_per_x = max(x_final[1] + x_final[5] + x_final[6] + x_final[8] + 2.0 * x_final[9], 1e-30)
+        n_eq_per_in = S_tot / s_per_x
+        c_tot_M = act_d['c_tot_M']
+        mol_dict = {species_CARO[i]: float(x_final[i] * c_tot_M) for i in range(12)}
+        return spec_dict, {
+            'molarity': mol_dict,
+            'activity': act_d,
+            'zeta_caro': 0.0,
+            'SO5--_M': 0.0,
+            'K_info': k_info,
+            'n_equil_per_input_mol': float(n_eq_per_in),
+        }
+
+    # Build a physically accurate initial guess from H2SO4-H2O backbone + Ermakov partitioning
+    n_w_backbone = max(nw0 + np0, 1e-8)
+    sp_base = calculate_sulfuric_equilibrium(K_arr[:5], S_tot, n_w_backbone, T_system=T_eval, use_activity=use_activity)
+    s_per_x_b = max(sp_base['H2SO4'] + sp_base['HSO4-'] + sp_base['SO4--'] + sp_base['SO3'] + 2.0 * sp_base['H2S2O7'], 1e-30)
+    scale_b = S_tot / s_per_x_b
+
+    n0_w = max(sp_base['H2O'] * scale_b * (nw0 / max(nw0 + np0, 1e-12)), 1e-10)
+    n0_h3o = max(sp_base['H3O+'] * scale_b, 1e-16)
+    n0_hso4 = max(sp_base['HSO4-'] * scale_b, 1e-16)
+    n0_so4 = max(sp_base['SO4--'] * scale_b, 1e-20)
+    n0_h5o2 = max(sp_base['H5O2+'] * scale_b, 1e-20)
+    n0_h2so4 = max(sp_base['H2SO4'] * scale_b, 1e-25)
+    n0_so3 = max(sp_base['SO3'] * scale_b, 1e-40)
+    n0_h2s2o7 = max(sp_base['H2S2O7'] * scale_b, 1e-48)
+
+    if equilibrate_caro:
+        r_c_est = min(K_arr[7] * (n0_hso4 / max(n0_w, 1e-12)), 50.0)
+        f_caro_est = float(np.clip(r_c_est / (1.0 + r_c_est), 1e-6, 0.92))
+        caro_tot_0 = min(O_peroxo_tot * f_caro_est, 0.90 * S_tot)
+        perox_free_0 = max(O_peroxo_tot - caro_tot_0, 1e-22)
+    else:
+        caro_tot_0 = nc0
+        perox_free_0 = np0
+
+    r_h3o2_est = K_arr[5] * (n0_h3o / max(n0_w, 1e-12))
+    n0_h2o2 = max(perox_free_0 / (1.0 + r_h3o2_est), 1e-35)
+    n0_h3o2 = max(perox_free_0 - n0_h2o2, 1e-40)
+
+    ratio_mol_c = n0_h2so4 / max(3.5 * n0_hso4, 1e-30)
+    n0_hso5 = max(caro_tot_0 / (1.0 + ratio_mol_c), 1e-40)
+    n0_h2so5 = max(caro_tot_0 - n0_hso5, 1e-45)
+    if equilibrate_caro:
+        n0_hso4 = max(n0_hso4 - n0_hso5, 1e-20)
+        n0_h2so4 = max(n0_h2so4 - n0_h2so5, 1e-28)
+        n0_w = max(n0_w + caro_tot_0 - nc0, 1e-10)
+
+    init_n = np.array([
+        n0_w, n0_h2so4, n0_h2o2, n0_h2so5,
+        n0_h3o, n0_hso4, n0_so4, n0_h5o2,
+        n0_so3, n0_h2s2o7, n0_h3o2, n0_hso5,
+    ], dtype=float)
+    curr_guess = np.log(np.maximum(init_n, 1e-80))
+
+    wt_est = ((ns0 * 98.079 + nc0 * 114.0784) / max(
+        ns0 * 98.079 + nc0 * 114.0784 + np0 * 34.0147 + nw0 * 18.01528, 1e-30
+    )) * 100.0
+
+    if use_activity:
+        x_seed = init_n / np.sum(init_n)
+        log_g = eNRTL_activity_coefficients(
+            species_CARO, x_seed, T_eval, 101325.0, _act_params, wt_est, model='CARO'
+        )['ln_gamma'].copy()
+        couple_loop = True
+    else:
+        log_g = np.zeros(12, dtype=float)
+        couple_loop = False
+
+    # Handle case when equilibrate_caro=False and either np0 == 0 or nc0 == 0 cleanly
+    active_peroxide_family = equilibrate_caro or (np0 > 1e-28)
+    active_caro_family = equilibrate_caro or (nc0 > 1e-28)
+
+    def _solve_inner(lg_vec, guess_vec):
+        def residuals(log_n):
+            ln_c = np.clip(log_n, -220.0, 15.0)
+            n = np.exp(ln_c)
+            n_sum = np.sum(n)
+            log_x = ln_c - np.log(n_sum)
+            la = log_x + lg_vec
+
+            # (R1) H2SO4 + H2O <=> H3O+ + HSO4-
+            eq1 = la[4] + la[5] - la[1] - la[0] - lnK[0]
+            # (R2) HSO4- + H2O <=> H3O+ + SO4--
+            eq2 = la[4] + la[6] - la[5] - la[0] - lnK[1]
+            # (R3) H3O+ + H2O <=> H5O2+
+            eq3 = la[7] - la[4] - la[0] - lnK[2]
+            # (R4) SO3 + H2O <=> H2SO4
+            eq4 = la[1] - la[8] - la[0] - lnK[3]
+            # (R5) SO3 + H2SO4 <=> H2S2O7
+            eq5 = la[9] - la[8] - la[1] - lnK[4]
+
+            # (R6) H3O+ + H2O2 <=> H3O2+ + H2O
+            if active_peroxide_family:
+                eq6 = la[10] + la[0] - la[4] - la[2] - lnK[5]
+            else:
+                eq6 = ln_c[10] - (-200.0)
+
+            # (R7) H2SO5 + H2O <=> H3O+ + HSO5-
+            if active_caro_family:
+                eq7 = la[4] + la[11] - la[3] - la[0] - lnK[6]
+            else:
+                eq7 = ln_c[3] - (-200.0)
+
+            if equilibrate_caro:
+                # (R8) HSO4- + H2O2 <=> HSO5- + H2O
+                eq8 = la[11] + la[0] - la[5] - la[2] - lnK[7]
+                calc_S = n[1] + n[3] + n[5] + n[6] + n[8] + 2.0 * n[9] + n[11]
+                eq_S = (calc_S - S_tot) / max(S_tot, 1e-30)
+                calc_Op = n[2] + n[3] + n[10] + n[11]
+                eq_Op = (calc_Op - O_peroxo_tot) / max(O_peroxo_tot, 1e-30)
+            else:
+                # Separate non-peroxo S, free-peroxide family, and Caro family balances
+                calc_S_nonp = n[1] + n[5] + n[6] + n[8] + 2.0 * n[9]
+                eq_S = (calc_S_nonp - ns0) / max(ns0, 1e-30)
+                if active_peroxide_family:
+                    eq_Op = ((n[2] + n[10]) - np0) / max(np0, 1e-30)
+                else:
+                    eq_Op = ln_c[2] - (-200.0)
+                if active_caro_family:
+                    eq8 = ((n[3] + n[11]) - nc0) / max(nc0, 1e-30)
+                else:
+                    eq8 = ln_c[11] - (-200.0)
+
+            calc_H = (
+                2.0 * n[0] + 2.0 * n[1] + 2.0 * n[2] + 2.0 * n[3]
+                + 3.0 * n[4] + n[5] + 5.0 * n[7] + 2.0 * n[9]
+                + 3.0 * n[10] + n[11]
+            )
+            eq_H = (calc_H - H_tot) / max(H_tot, 1e-30)
+
+            calc_chg = (n[4] + n[7] + n[10]) - (n[5] + 2.0 * n[6] + n[11])
+            eq_C = calc_chg / max(S_tot, 1e-30)
+
+            return [eq1, eq2, eq3, eq4, eq5, eq6, eq7, eq8, eq_S, eq_Op, eq_H, eq_C]
+
+        sol_lm = root(residuals, guess_vec, method='lm')
+        if not sol_lm.success or np.max(np.abs(residuals(sol_lm.x))) > 1e-6:
+            sol_hyb = root(residuals, guess_vec, method='hybr')
+            if np.max(np.abs(residuals(sol_hyb.x))) < np.max(np.abs(residuals(sol_lm.x))):
+                sol_lm = sol_hyb
+        return sol_lm.x
+
+    max_outer = 65 if couple_loop else 1
+    for _ in range(max_outer):
+        curr_guess = _solve_inner(log_g, curr_guess)
+        n_curr = np.exp(np.clip(curr_guess, -220.0, 15.0))
+        if not active_peroxide_family:
+            n_curr[2] = 0.0
+            n_curr[10] = 0.0
+        if not active_caro_family:
+            n_curr[3] = 0.0
+            n_curr[11] = 0.0
+        x_curr = n_curr / max(np.sum(n_curr), 1e-30)
+        if not couple_loop:
+            break
+        lg_new = eNRTL_activity_coefficients(
+            species_CARO, x_curr, T_eval, 101325.0, _act_params, wt_est, model='CARO'
+        )['ln_gamma']
+        if np.max(np.abs(lg_new - log_g)) < 1e-8:
+            log_g = lg_new
+            break
+        log_g = 0.45 * log_g + 0.55 * lg_new
+
+    n_final = np.exp(np.clip(curr_guess, -220.0, 15.0))
+    if not active_peroxide_family:
+        n_final[2] = 0.0
+        n_final[10] = 0.0
+    if not active_caro_family:
+        n_final[3] = 0.0
+        n_final[11] = 0.0
+    n_eq_sum = float(np.sum(n_final))
+    x_final = n_final / max(n_eq_sum, 1e-30)
+
+    spec_dict = {species_CARO[i]: float(x_final[i]) for i in range(12)}
+    if not return_details:
+        return spec_dict
+
+    act_final = eNRTL_activity_coefficients(
+        species_CARO, x_final, T_eval, 101325.0, _act_params, wt_est, model='CARO'
+    )
+    c_tot_M = act_final['c_tot_M']
+    mol_dict = {species_CARO[i]: float(x_final[i] * c_tot_M) for i in range(12)}
+
+    perox_sum_x = float(x_final[2] + x_final[3] + x_final[10] + x_final[11])
+    zeta_caro = float((x_final[3] + x_final[11]) / perox_sum_x) if perox_sum_x > 1e-30 else 0.0
+
+    # Diagnostic trace SO5^2- concentration from Ball & Edwards (1956) pKa2 = 9.40
+    # Using effective proton activity 10^(-H0) in concentrated acid (or [H3O+] in dilute acid):
+    c_H_eff = max(mol_dict['H3O+'] + mol_dict['H5O2+'], 10.0 ** (-act_final['H0_hammett']))
+    c_SO5_M = float(mol_dict['HSO5-'] * k_info['Ka2_molal'] / max(c_H_eff, 1e-20))
+
+    return spec_dict, {
+        'molarity': mol_dict,
+        'activity': act_final,
+        'zeta_caro': zeta_caro,
+        'SO5--_M': c_SO5_M,
+        'K_info': k_info,
+        'n_equil_per_input_mol': n_eq_sum,
+    }

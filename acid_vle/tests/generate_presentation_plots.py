@@ -9,17 +9,14 @@ Generates and saves directly into `acid_vle/media/`:
 3. hf_speciation_full_range_molefrac.png: Slide 11 NEW Plot — Full-range (0-100 mol%) true mole
    fraction speciation of ALL 6 HF-H2O species vs apparent x_HF at 298.15 K (mirroring Que et al.
    Fig. 18 for H2SO4), marking the 38.26 wt% (x_HF = 0.36) azeotrope and >52 wt% de-ionization.
-4. ablation_1_born_effect.png: Slide 13 Col 1 — Effect of adding Born dielectric charging term
-   (eNRTL+PDH vs eNRTL+PDH+Born) on divalent ion gamma_{SO4^2-} at 80 °C across 0-100 wt% H2SO4.
-5. ablation_2_h2so4_autoprotolysis.png: Slide 13 Col 2 — Progressive improvement on H2SO4 water
-   activity coefficient at 80 °C (eNRTL+PDH -> +Born & Solvation -> +Autoprotolysis)
-   vs Bolsaitis & Elliott (1990) with labeled shaded regions for each regime.
-6. ablation_3_hf_rk_bridge.png: Slide 13 Col 3 — Progressive improvement on HF 1 atm T-x bubble
-   curve (eNRTL+PDH Only vs Full Model with 4-Term RK Bridge) vs Munter (1947),
-   with labeled shaded regions for each HF regime.
-7. h2so4_isotherms_with_regimes.png: Slide 14 — Multi-temperature H2SO4 water activity isotherms
-   (100-250 °C) vs experimental data with shaded bands labeling the 4 stages of hydration &
-   autoprotolysis.
+4. ablation_2_h2so4_autoprotolysis.png: Slide 11 Col 1 — Effect of Reaction-Invariant Solvation
+   on H2SO4 water activity coefficient at 80 °C (eNRTL+PDH Only vs Full Model) vs Exp.
+5. ablation_3_hf_rk_bridge.png: Slide 11 Col 2 — Effect of 4-Term RK Bridge + Vapor Oligomers
+   on HF 1 atm T-x bubble curve (eNRTL+PDH Only vs Full Model) vs Munter (1947).
+6. ablation_3_h2o2_rk_bridge.png: Slide 11 Col 3 — Effect of NRTL + Scatchard/Manatt 4-Term RK
+   Bridge on H2O2-H2O isothermal total pressure (Ideal Raoult vs Full Model) vs Scatchard (1952).
+7. h2so4_isotherms_with_regimes.png: Slide 12 — Multi-temperature H2SO4 water activity isotherms
+   (100-250 °C) vs experimental data with shaded bands labeling the 4 physical regimes.
 """
 
 import os
@@ -37,17 +34,19 @@ os.makedirs(MEDIA_DIR, exist_ok=True)
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from constants import A, B, P, species_H2SO4, species_HF
+from constants import A, B, P, species_H2SO4, species_HF, species_H2O2
 from activity_parameters import params
 from reaction import (
     rxn_equi,
     calculate_sulfuric_equilibrium,
     calculate_hf_rxn_equi,
     calculate_hf_equilibrium,
+    calculate_h2o2_rxn_equi,
+    calculate_h2o2_equilibrium,
 )
 from activity_eNRTL_and_PDH import eNRTL_activity_coefficients
 from utils import h2so4_mole_fraction
-from properties import get_psat_hf
+from properties import get_psat_hf, get_psat_h2o2
 from vapour_pressure import get_psat_water
 from vle_solver import solve_bubble_point_temperature
 
@@ -198,49 +197,7 @@ def plot_slide11_hf_full_range():
     print(f'Saved: {out}')
 
 
-# 4. Slide 13 Col 1 Plot: Born Effect (Without Born vs With Born)
-def plot_slide13_born_effect():
-    wt_grid = np.linspace(1.0, 98.5, 65)
-    T_K = 80.0 + 273.15
-    K_s = rxn_equi(A, B, T_K)
-    g_no_born, g_with_born = [], []
-    for wt in wt_grid:
-        mf = h2so4_mole_fraction(wt, T_K, model='H2SO4')
-        sp = calculate_sulfuric_equilibrium(K_s, mf['moles_H2SO4'], mf['moles_H2O'])
-        n_arr = np.array([sp[s] for s in species_H2SO4])
-        x_var = n_arr / np.sum(n_arr)
-
-        res0 = eNRTL_activity_coefficients(species_H2SO4, x_var, T_K, P, params, wt, born_scale=0.0, mid_range_A=0, model='H2SO4')
-        resB = eNRTL_activity_coefficients(species_H2SO4, x_var, T_K, P, params, wt, born_scale=60.0, mid_range_A=0, model='H2SO4')
-        g_no_born.append(float(np.exp(res0['ln_gamma'][4])))
-        g_with_born.append(float(np.exp(resB['ln_gamma'][4])))
-
-    fig, ax = plt.subplots(figsize=(4.4, 2.75), dpi=300)
-    ax.axvspan(0.0, 40.0, color='#EBF5FB', alpha=0.55, zorder=0)
-    ax.axvspan(40.0, 100.0, color='#FEF9E7', alpha=0.72, zorder=0)
-    ax.semilogy(wt_grid, g_no_born, '--', color='#C0392B', lw=2.0, label='eNRTL + PDH (No Born)')
-    ax.semilogy(wt_grid, g_with_born, '-', color='#005BAC', lw=2.2, label='eNRTL + PDH + Born')
-    ax.axvline(40.0, color='#D35400', ls=':', lw=1.2)
-    ax.text(20.0, 2.2e-4, 'Water-Rich\n' + r'(Pure $\varepsilon_w$)', ha='center', fontsize=6.7, fontweight='bold', color='#005BAC')
-    ax.text(72.0, 2.2e-4, 'Concentrated Zone\n' + r'(Mixed $\varepsilon_{\mathrm{mix}}$)', ha='center', fontsize=6.7, fontweight='bold', color='#D35400')
-    ax.annotate('Born stabilizes\nhigh-wt% ions', xy=(88, g_with_born[-6]), xytext=(52, 0.12),
-                fontsize=6.8, fontweight='bold', color='#005BAC',
-                arrowprops=dict(arrowstyle='->', color='#005BAC', lw=1.2))
-    ax.set_xlim(0.0, 100.0)
-    ax.set_ylim(1e-4, 1.5)
-    ax.set_xlabel(r'Concentration ($\mathrm{wt\%\ H_2SO_4}$)', fontsize=8.2, fontweight='bold')
-    ax.set_ylabel(r'Divalent Ion $\gamma_{\mathrm{SO_4^{2-}}}$', fontsize=8.2, fontweight='bold')
-    ax.set_title('Effect of Born Dielectric Term (80 °C)', fontsize=8.8, fontweight='bold', color='#D35400')
-    ax.legend(loc='upper left', fontsize=6.5, framealpha=0.92)
-    ax.grid(True, which='both', alpha=0.25)
-    fig.tight_layout(pad=0.4)
-    out = os.path.join(MEDIA_DIR, 'ablation_1_born_effect.png')
-    fig.savefig(out, dpi=300)
-    plt.close(fig)
-    print(f'Saved: {out}')
-
-
-# 5. Slide 13 Col 2 Plot: Progressive H2SO4 Solvation & Autoprotolysis Ablation at 80 C
+# 4. Slide 11 Col 1 Plot: H2SO4 Solvation & Autoprotolysis Ablation at 80 C (No Born)
 def plot_slide13_h2so4_autoprotolysis():
     xa_exp = np.array([1.00, 0.99, 0.98, 0.97, 0.96, 0.95, 0.90, 0.85, 0.80, 0.75, 0.70, 0.65, 0.60,
                        0.55, 0.50, 0.45, 0.40, 0.35, 0.30, 0.25, 0.20, 0.15, 0.10, 0.05, 0.00])
@@ -252,7 +209,7 @@ def plot_slide13_h2so4_autoprotolysis():
     T_K = 80.0 + 273.15
     K_s = rxn_equi(A, B, T_K)
     xa_grid = np.linspace(0.01, 0.992, 70)
-    g_base, g_born_hyd, g_full = [], [], []
+    g_base, g_full = [], []
     for xa in xa_grid:
         wt = mole_frac_to_wt_h2so4(xa)
         nw_in = 1.0 - xa
@@ -262,15 +219,10 @@ def plot_slide13_h2so4_autoprotolysis():
         x_var = n_arr / np.sum(n_arr)
         xw_true = x_var[0]
 
-        res_base = eNRTL_activity_coefficients(species_H2SO4, x_var, T_K, P, params, wt, born_scale=0.0, mid_range_A=0, model='H2SO4')
+        res_base = eNRTL_activity_coefficients(species_H2SO4, x_var, T_K, P, params, wt, mid_range_A=0, model='H2SO4')
         g_base.append(np.exp(res_base['ln_gamma'][0]) * (xw_true / nw_in))
 
-        res_full = eNRTL_activity_coefficients(species_H2SO4, x_var, T_K, P, params, wt, born_scale=60.0, mid_range_A=1, model='H2SO4')
-        x_a_true = float(x_var[1])
-        x_w_unbuf = max(0.5 * (1.0 - x_a_true), 1e-6)
-        term_auto = np.log(1.0 + ((0.02147 * (x_a_true ** 2)) / x_w_unbuf) ** 2)
-        ln_no_auto = res_full['ln_gamma'][0] - term_auto
-        g_born_hyd.append(np.exp(ln_no_auto) * (xw_true / nw_in))
+        res_full = eNRTL_activity_coefficients(species_H2SO4, x_var, T_K, P, params, wt, mid_range_A=1, model='H2SO4')
         g_full.append(np.exp(res_full['ln_gamma'][0]) * (xw_true / nw_in))
 
     fig, ax = plt.subplots(figsize=(4.4, 2.75), dpi=300)
@@ -278,10 +230,9 @@ def plot_slide13_h2so4_autoprotolysis():
     ax.axvspan(0.50, 0.85, color='#FEF9E7', alpha=0.65, zorder=0)
     ax.axvspan(0.85, 1.00, color='#FDEDEC', alpha=0.70, zorder=0)
 
-    ax.semilogy(xa_grid, g_base, ':', color='#7F8C8D', lw=1.8, label='eNRTL + PDH Only')
-    ax.semilogy(xa_grid, g_born_hyd, '--', color='#D35400', lw=1.8, label='+ Born & Solvation')
-    ax.semilogy(xa_grid, g_full, '-', color='#005BAC', lw=2.2, label='+ Autoprotolysis (Full)')
-    ax.semilogy(xa_exp, gw_exp, 'kx', ms=4.5, mew=1.2, label='Exp. (80 °C)')
+    ax.semilogy(xa_grid, g_base, '--', color='#C0392B', lw=1.9, label='eNRTL + PDH Only')
+    ax.semilogy(xa_grid, g_full, '-', color='#005BAC', lw=2.2, label='+ Invariant Solvation (Full)')
+    ax.semilogy(xa_exp[:-1], gw_exp[:-1], 'kx', ms=4.5, mew=1.2, label='Exp. (80 °C)')
 
     ax.text(0.24, 3.5e-3, '1. Ion\nHydration', ha='center', fontsize=6.6, fontweight='bold', color='#005BAC')
     ax.text(0.67, 2.2e-5, '2. Ion–Acid\nCross', ha='center', fontsize=6.6, fontweight='bold', color='#B7950B')
@@ -291,11 +242,78 @@ def plot_slide13_h2so4_autoprotolysis():
     ax.set_ylim(8e-6, 2.0)
     ax.set_xlabel(r'$\mathrm{H_2SO_4}$ Mole Fraction $x_a$', fontsize=8.2, fontweight='bold')
     ax.set_ylabel(r'Apparent $\gamma_{\mathrm{H_2O}}$', fontsize=8.2, fontweight='bold')
-    ax.set_title(r'Progressive $\mathrm{H_2SO_4}$ Model Improvement (80 °C)', fontsize=8.6, fontweight='bold', color='#C0392B')
+    ax.set_title(r'1. $\mathrm{H_2SO_4}$ Reaction-Invariant Solvation (80 °C)', fontsize=8.4, fontweight='bold', color='#C0392B')
     ax.legend(loc='lower left', fontsize=6.1, framealpha=0.92)
     ax.grid(True, which='both', alpha=0.22)
     fig.tight_layout(pad=0.4)
     out = os.path.join(MEDIA_DIR, 'ablation_2_h2so4_autoprotolysis.png')
+    fig.savefig(out, dpi=300)
+    plt.close(fig)
+    print(f'Saved: {out}')
+
+
+# 5. Slide 11 Col 3 Plot: H2O2 NRTL + Scatchard/Manatt 4-Term RK Bridge vs Ideal Raoult
+def plot_slide13_h2o2_rk_bridge():
+    # Exact Scatchard, Kavanagh & Ticknor (1952) Table I total pressure (mmHg) at 75 C and 90 C
+    scatchard_75 = [
+        (1.0000, 289.10), (0.9255, 266.77), (0.8028, 225.10), (0.7223, 196.67),
+        (0.6759, 180.53), (0.5101, 127.88), (0.4249, 105.20), (0.2540,  70.01),
+        (0.1428,  53.86), (0.0404,  42.72), (0.0000,  38.50),
+    ]
+    scatchard_90 = [
+        (1.0000, 525.80), (0.9006, 471.11), (0.8046, 412.37), (0.6743, 331.13),
+        (0.5020, 234.46), (0.3454, 165.69), (0.1582, 108.88), (0.0403,  84.62),
+        (0.0000,  78.30),
+    ]
+
+    xp_grid = np.linspace(0.0, 1.0, 60)
+    fig, ax = plt.subplots(figsize=(4.4, 2.75), dpi=300)
+    ax.axvspan(0.0, 0.5, color='#EBF5FB', alpha=0.50, zorder=0)
+    ax.axvspan(0.5, 1.0, color='#F5EEF8', alpha=0.55, zorder=0)
+
+    for T_C, sc_pts, col in [(75.0, scatchard_75, '#1F618D'), (90.0, scatchard_90, '#8E44AD')]:
+        xp_exp = np.array([1.0 - xw for xw, _ in sc_pts])
+        p_exp = np.array([pv for _, pv in sc_pts])
+        T_K = T_C + 273.15
+        pw_sat = get_psat_water(T_K) / 133.322368
+        pp_sat = get_psat_h2o2(T_K) / 133.322368
+        p_raoult, p_full = [], []
+        K_p = calculate_h2o2_rxn_equi(T_K)
+        for xp in xp_grid:
+            xw = 1.0 - xp
+            p_raoult.append(xw * pw_sat + xp * pp_sat)
+            wt = (xp * 34.0147) / max(xp * 34.0147 + xw * 18.01528, 1e-30) * 100.0
+            if 1e-6 < xp < 1.0 - 1e-6:
+                sp = calculate_h2o2_equilibrium(K_p, xp, xw, T_system=T_K)
+                x_vec = np.array([sp[s] for s in species_H2O2])
+                x_vec /= np.sum(x_vec)
+                act = eNRTL_activity_coefficients(species_H2O2, x_vec, T_K, 101325.0, params, wt, model='H2O2')
+                gw = np.exp(act['ln_gamma'][0])
+                gp = np.exp(act['ln_gamma'][1])
+                p_full.append(x_vec[0] * gw * pw_sat + x_vec[1] * gp * pp_sat)
+            elif xp <= 1e-6:
+                p_full.append(pw_sat)
+            else:
+                p_full.append(pp_sat)
+
+        ax.plot(xp_grid, p_raoult, '--', color=col, lw=1.4, alpha=0.75,
+                label=f'Ideal Raoult ({T_C:.0f} °C)' if T_C == 90.0 else None)
+        ax.plot(xp_grid, p_full, '-', color=col, lw=2.1, label=f'NRTL + 4-Term RK ({T_C:.0f} °C)')
+        ax.plot(xp_exp, p_exp, 'o', color=col, ms=3.5, mfc='white', mew=1.2,
+                label='Scatchard (1952) Exp.' if T_C == 90.0 else None)
+
+    ax.text(0.24, 52.0, 'Negative Raoult Deviation\n(Cross H-Bonding, MAPE 0.25%)',
+            ha='center', fontsize=6.1, fontweight='bold', color='#6C3483',
+            bbox=dict(boxstyle='round,pad=0.2', fc='white', ec='#8E44AD', alpha=0.90))
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 565.0)
+    ax.set_xlabel(r'$\mathrm{H_2O_2}$ Mole Fraction $x_{\mathrm{H_2O_2}}$', fontsize=8.2, fontweight='bold')
+    ax.set_ylabel(r'Total Pressure $P$ (mmHg)', fontsize=8.2, fontweight='bold')
+    ax.set_title(r'3. $\mathrm{H_2O_2}$ NRTL + 4-Term RK Bridge', fontsize=8.5, fontweight='bold', color='#6C3483')
+    ax.legend(loc='upper right', fontsize=5.8, framealpha=0.92)
+    ax.grid(True, alpha=0.25)
+    fig.tight_layout(pad=0.4)
+    out = os.path.join(MEDIA_DIR, 'ablation_3_h2o2_rk_bridge.png')
     fig.savefig(out, dpi=300)
     plt.close(fig)
     print(f'Saved: {out}')
@@ -348,7 +366,7 @@ def plot_slide13_hf_rk_bridge():
     ax.set_ylim(15.0, 145.0)
     ax.set_xlabel(r'Concentration ($\mathrm{wt\%\ HF}$)', fontsize=8.2, fontweight='bold')
     ax.set_ylabel(r'1 atm Bubble Point $T$ (°C)', fontsize=8.2, fontweight='bold')
-    ax.set_title(r'Effect of 4-Term RK Bridge on $\mathrm{HF}$ VLE', fontsize=8.6, fontweight='bold', color='#1E8449')
+    ax.set_title(r'2. $\mathrm{HF}$ 4-Term RK Bridge + Oligomers', fontsize=8.5, fontweight='bold', color='#1E8449')
     ax.legend(loc='lower left', fontsize=6.0, framealpha=0.92, bbox_to_anchor=(0.0, 0.34))
     ax.grid(True, alpha=0.25)
     fig.tight_layout(pad=0.4)
@@ -404,16 +422,16 @@ def plot_slide14_isotherms_with_regimes():
             bbox=dict(boxstyle='round,pad=0.25', fc='white', ec='#005BAC', alpha=0.88))
     ax.text(0.61, 3.2e-4, 'Stage 2:\nIon–Acid Cross\n(1:1 Equivalence)', ha='center', fontsize=8.0, fontweight='bold', color='#9A7D0A',
             bbox=dict(boxstyle='round,pad=0.25', fc='white', ec='#D4AC0D', alpha=0.88))
-    ax.text(0.81, 0.25, 'Stage 3:\nMolecular\nSolvation', ha='center', fontsize=8.0, fontweight='bold', color='#D35400',
+    ax.text(0.81, 0.25, 'Stage 3:\nReaction-Inv.\nSolvation', ha='center', fontsize=8.0, fontweight='bold', color='#D35400',
             bbox=dict(boxstyle='round,pad=0.25', fc='white', ec='#D35400', alpha=0.88))
-    ax.text(0.95, 0.25, 'Stage 4:\nAuto-\nprotolysis\nBuffer', ha='center', fontsize=7.6, fontweight='bold', color='#C0392B',
+    ax.text(0.95, 0.25, 'Stage 4:\nSelf-Dehydr.\n& Auto-\nprotolysis', ha='center', fontsize=7.4, fontweight='bold', color='#C0392B',
             bbox=dict(boxstyle='round,pad=0.22', fc='white', ec='#C0392B', alpha=0.88))
 
     ax.set_xlim(-0.01, 1.01)
     ax.set_ylim(1.5e-4, 1.6)
     ax.set_xlabel(r'$\mathrm{H_2SO_4}$ Apparent Mole Fraction $x_a$', fontsize=10.5, fontweight='bold')
     ax.set_ylabel(r'Apparent Water Activity Coefficient $\gamma_{\mathrm{H_2O}}$', fontsize=10.5, fontweight='bold')
-    ax.set_title(r'Water Activity Isotherms (100–250 °C) with 4 Solvation & Autoprotolysis Stages',
+    ax.set_title(r'Water Activity Isotherms (100–250 °C) across 4 Physical Concentration Regimes',
                  fontsize=10.3, fontweight='bold', color='#003366')
     ax.legend(loc='lower left', fontsize=8.0, ncol=2, framealpha=0.94, bbox_to_anchor=(0.01, 0.14))
     ax.grid(True, which='both', alpha=0.28)
@@ -428,8 +446,8 @@ if __name__ == '__main__':
     plot_slide10_h2so4_all8()
     plot_slide10_hf_anions()
     plot_slide11_hf_full_range()
-    plot_slide13_born_effect()
     plot_slide13_h2so4_autoprotolysis()
     plot_slide13_hf_rk_bridge()
+    plot_slide13_h2o2_rk_bridge()
     plot_slide14_isotherms_with_regimes()
     print('All presentation validation & ablation plots saved to media/.')

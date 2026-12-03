@@ -5,9 +5,11 @@ from properties import (
     get_gas_properties,
     get_liquid_diffusivity,
     get_liquid_viscosity,
+    get_surface_tension,
     calculate_h2so4_density,
     calculate_hf_density,
     calculate_h2o2_density,
+    calculate_caro_density,
 )
 
 
@@ -84,6 +86,8 @@ def liquid_mass_transfer_coefficient(
             rho_L = calculate_hf_density(wt_percent, T_K)
         elif model == "H2O2":
             rho_L = calculate_h2o2_density(wt_percent, T_K)
+        elif model == "CARO":
+            rho_L = calculate_caro_density(wt_percent, T_K)
         else:
             rho_L = calculate_h2so4_density(wt_percent, T_K)
 
@@ -121,6 +125,7 @@ def mass_transfer_coefficient(
     wt_percent=80.0,
     film_thickness=None,
     partition_m=0.0,
+    T_liquid=None,
 ):
     """
     Calculates convective gas-phase (or overall Two-Film gas-equivalent) mass transfer
@@ -181,9 +186,9 @@ def mass_transfer_coefficient(
         k_rot = 0.6205 * (d_i_gas ** (2.0 / 3.0)) * (nu_gas ** (-1.0 / 6.0)) * (omega_rad ** 0.5)
         k_G = max(k_stationary, k_rot)
     elif mode == "Turb spin":
-        N_reynolds = reynolds_number_radial(rho_gas, rpm, diameter, mu_gas)
-        N_schmidt = scmidt_number(mu_gas, rho_gas, d_i_gas)
-        k_G = (5.6 * (N_reynolds ** 1.1) * (N_schmidt ** (1.0 / 3.0))) * d_i_gas / diameter
+        Sh_turb = 0.015 * (max(Re_rot, 1.0) ** 0.8) * (Sc ** (1.0 / 3.0))
+        k_rot = Sh_turb * d_i_gas / max(R_disk, 1e-6)
+        k_G = np.sqrt(k_stationary**2 + k_rot**2)
     elif mode == "lam disk":
         k_G = k_stationary
     else:
@@ -191,11 +196,79 @@ def mass_transfer_coefficient(
 
     if film_thickness is not None and partition_m > 0.0:
         rho_L = density if density > 500.0 else None
+        T_liq_eval = float(T_liquid) if T_liquid is not None else float(T_air)
         k_L = liquid_mass_transfer_coefficient(
-            T_air, wt_percent, rpm, diameter, film_thickness=film_thickness, rho_L=rho_L, model=model, component=component
+            T_liq_eval,
+            wt_percent,
+            rpm,
+            diameter,
+            film_thickness=film_thickness,
+            rho_L=rho_L,
+            model=model,
+            component=component,
         )
         # Two-Film overall gas-side mass transfer coefficient K_G [m/s]
         K_G = 1.0 / ((1.0 / max(k_G, 1e-12)) + (partition_m / max(k_L, 1e-12)))
         return float(K_G)
 
     return float(k_G)
+
+
+def vogt_bubble_mass_transfer_coefficient(
+    T_K,
+    wt_percent,
+    v_gas_superficial_m_s,
+    film_thickness=1.0e-3,
+    rho_L=None,
+    model="CARO",
+):
+    """
+    Calculates liquid-side mass transfer coefficient k_L,eff [m/s] and dimensionless
+    enhancement factor E_bubble = k_L,eff / k_L,0 during vigorous O2 micro-bubble
+    evolution in stationary (RPM = 0) Caro's acid / SPM mixtures, using the
+    Vogt (1987, Electrochim. Acta 32(4), 633-636) / Stephan & Vogt (1979) micro-convection
+    correlation:
+        Sh_b = k_L,b * d_b / D_L = 0.925 * Re_b^0.5 * Sc_L^(1/3)
+    where Re_b = (v_G * d_b) / nu_L, Sc_L = nu_L / D_L, and Fritz departure bubble
+    diameter d_b is bounded by the puddle/plume depth.
+    """
+    if rho_L is None:
+        rho_L = calculate_caro_density(wt_percent, T_K) if model == "CARO" else calculate_h2so4_density(wt_percent, T_K)
+
+    D_L = get_liquid_diffusivity(T_K, wt_percent, model="H2SO4" if model == "CARO" else model)
+    mu_L = get_liquid_viscosity(T_K, wt_percent, model="H2SO4" if model == "CARO" else model)
+    nu_L = mu_L / max(rho_L, 100.0)
+    sigma_L = get_surface_tension(T_K, wt_percent)
+
+    h_eff = max(float(film_thickness), 5e-5)
+    k_L_quiescent = 2.0 * D_L / h_eff
+
+    v_g = max(float(v_gas_superficial_m_s), 0.0)
+    if v_g <= 1e-12:
+        return {
+            "k_L_quiescent_m_s": float(k_L_quiescent),
+            "k_L_bubble_m_s": 0.0,
+            "k_L_eff_m_s": float(k_L_quiescent),
+            "enhancement_factor": 1.0,
+            "bubble_diameter_m": 0.0,
+            "Re_bubble": 0.0,
+        }
+
+    # Fritz capillary departure bubble diameter (contact angle ~ 35 deg on SiO2/Si, bounded by 0.65 * h_eff)
+    d_cap = 0.0208 * 35.0 * np.sqrt(sigma_L / max(9.81 * (rho_L - 1.2), 100.0))
+    d_b = float(np.clip(d_cap, 8.0e-5, max(0.65 * h_eff, 1.0e-4)))
+
+    Re_b = (v_g * d_b) / max(nu_L, 1e-9)
+    Sc_L = nu_L / max(D_L, 1e-13)
+    Sh_b = 0.925 * (Re_b ** 0.5) * (Sc_L ** (1.0 / 3.0))
+    k_L_b = (Sh_b * D_L) / d_b
+
+    k_L_eff = float(np.sqrt(k_L_quiescent ** 2 + k_L_b ** 2))
+    return {
+        "k_L_quiescent_m_s": float(k_L_quiescent),
+        "k_L_bubble_m_s": float(k_L_b),
+        "k_L_eff_m_s": k_L_eff,
+        "enhancement_factor": float(k_L_eff / max(k_L_quiescent, 1e-15)),
+        "bubble_diameter_m": d_b,
+        "Re_bubble": float(Re_b),
+    }

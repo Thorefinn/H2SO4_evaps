@@ -200,6 +200,20 @@ def run_brosheer_partial_pressure_validation():
 
     rel_err_hf, rel_err_h2o = [], []
 
+    def _solve_brosheer_saturation_pressures(x_hf, T_K):
+        th = _evaluate_thermo_state(x_hf, 1.0 - x_hf, 0.1, 0.9, T_K, 101325.0, model='HF')
+        f1 = th['f_L_acid']
+        f2 = th['f_L_H2O']
+        P_est = max(f1 + f2, 1e-6)
+        y1_est = np.clip(f1 / P_est, 0.0, 1.0)
+        for _ in range(6):
+            vap = calculate_hf_vapor_association(T_K, P_est, y1_est)
+            p1 = f1 / vap['phi_hf_ch']
+            p2 = f2 / vap['phi_h2o_ch']
+            P_est = max(p1 + p2, 1e-6)
+            y1_est = np.clip(p1 / P_est, 0.0, 1.0)
+        return p1 / 133.322368, p2 / 133.322368
+
     for T_C, d in brosheer_data.items():
         T_K = T_C + 273.15
         p_hf_sim, p_h2o_sim = [], []
@@ -207,9 +221,9 @@ def run_brosheer_partial_pressure_validation():
             n_hf = w / MW_HF
             n_h2o = (100.0 - w) / MW_H2O
             x_hf = n_hf / (n_hf + n_h2o)
-            th = _evaluate_thermo_state(x_hf, 1.0 - x_hf, 0.5, 0.5, T_K, 101325.0, model='HF')
-            p_hf_sim.append(th['f_L_acid'] / 133.322)
-            p_h2o_sim.append(th['f_L_H2O'] / 133.322)
+            phf_s, pw_s = _solve_brosheer_saturation_pressures(x_hf, T_K)
+            p_hf_sim.append(phf_s)
+            p_h2o_sim.append(pw_s)
 
         p_hf_sim = np.array(p_hf_sim)
         p_h2o_sim = np.array(p_h2o_sim)
@@ -219,9 +233,9 @@ def run_brosheer_partial_pressure_validation():
             n_hf = w_exp / MW_HF
             n_h2o = (100.0 - w_exp) / MW_H2O
             x_hf = n_hf / (n_hf + n_h2o)
-            th = _evaluate_thermo_state(x_hf, 1.0 - x_hf, 0.5, 0.5, T_K, 101325.0, model='HF')
-            rel_err_hf.append(abs(th['f_L_acid'] / 133.322 - phf_e) / phf_e)
-            rel_err_h2o.append(abs(th['f_L_H2O'] / 133.322 - ph2o_e) / ph2o_e)
+            phf_s, pw_s = _solve_brosheer_saturation_pressures(x_hf, T_K)
+            rel_err_hf.append(abs(phf_s - phf_e) / phf_e)
+            rel_err_h2o.append(abs(pw_s - ph2o_e) / ph2o_e)
 
         ax1.semilogy(wt_fine, p_hf_sim, '-', color=colors[T_C], linewidth=2.2, label=f'Model {int(T_C)} °C')
         ax1.semilogy(d['wt'], d['p_hf'], markers[T_C], color=colors[T_C], markersize=6.5,
@@ -534,8 +548,14 @@ def run_vapor_association_and_gibbs_duhem():
     z_h2o_list, z_mono_list, z_dim_list, z_poly_list = [], [], [], []
     for x_hf in x_hf_grid:
         th = _evaluate_thermo_state(x_hf, 1.0 - x_hf, 0.5, 0.5, T_iso, 101325.0, model='HF')
-        P_tot = th['f_L_acid'] + th['f_L_H2O']
-        y_hf_app = th['f_L_acid'] / max(P_tot, 1e-12)
+        P_tot = max(th['f_L_acid'] + th['f_L_H2O'], 1e-6)
+        y_hf_app = np.clip(th['f_L_acid'] / P_tot, 0.0, 1.0)
+        for _ in range(6):
+            va = calculate_hf_vapor_association(T_iso, P_tot, y_hf=y_hf_app)
+            p1 = th['f_L_acid'] / va['phi_hf_ch']
+            p2 = th['f_L_H2O'] / va['phi_h2o_ch']
+            P_tot = max(p1 + p2, 1e-6)
+            y_hf_app = np.clip(p1 / P_tot, 0.0, 1.0)
         va = calculate_hf_vapor_association(T_iso, P_tot, y_hf=y_hf_app)
         z_h2o_list.append(va['z_h2o'])
         z_mono_list.append(va['z_monomer'])
@@ -555,17 +575,19 @@ def run_vapor_association_and_gibbs_duhem():
     ax2.grid(True, alpha=0.3)
     ax2.legend(fontsize=8.8, loc='center left')
 
-    # Panel (c): Gibbs-Duhem / Redlich-Kister Area Consistency Test
+    # Panel (c): Gibbs-Duhem / Redlich-Kister Area Consistency Test (relative to f_i^0 = phi_i^sat * P_i^sat)
     x_gd = np.linspace(1e-4, 1.0 - 1e-4, 200)
     ln_ratio_298, ln_ratio_373 = [], []
+    phi_sat_298 = calculate_hf_vapor_association(298.15, get_psat_hf(298.15), 1.0)['phi_hf_ch']
+    phi_sat_373 = calculate_hf_vapor_association(373.15, get_psat_hf(373.15), 1.0)['phi_hf_ch']
     for x_hf in x_gd:
         th_298 = _evaluate_thermo_state(x_hf, 1.0 - x_hf, 0.5, 0.5, 298.15, 101325.0, model='HF')
-        g_hf_app_298 = th_298['f_L_acid'] / (x_hf * th_298['P_sat_acid'])
+        g_hf_app_298 = th_298['f_L_acid'] / (x_hf * phi_sat_298 * th_298['P_sat_acid'])
         g_w_app_298 = th_298['f_L_H2O'] / ((1.0 - x_hf) * th_298['P_sat_H2O'])
         ln_ratio_298.append(np.log(g_hf_app_298 / g_w_app_298))
 
         th_373 = _evaluate_thermo_state(x_hf, 1.0 - x_hf, 0.5, 0.5, 373.15, 101325.0, model='HF')
-        g_hf_app_373 = th_373['f_L_acid'] / (x_hf * th_373['P_sat_acid'])
+        g_hf_app_373 = th_373['f_L_acid'] / (x_hf * phi_sat_373 * th_373['P_sat_acid'])
         g_w_app_373 = th_373['f_L_H2O'] / ((1.0 - x_hf) * th_373['P_sat_H2O'])
         ln_ratio_373.append(np.log(g_hf_app_373 / g_w_app_373))
 
@@ -714,7 +736,7 @@ def run_hf_parametric_heatmap_dashboard():
                 mass_percentage_H2SO4=20.0,
                 T_system=T_C + 273.15,
                 P_system=101325.0,
-                diameter=0.0282,
+                diameter=0.12,
                 mass_frac_required=35.0,
                 dt=5.0,
                 rpm=rpm,
@@ -756,6 +778,14 @@ def run_hf_parametric_heatmap_dashboard():
     plt.savefig(out_path, dpi=300)
     plt.close(fig)
     print(f"  Saved: {out_path}")
+
+
+def test_hf_vle_speciation_and_gibbs_duhem():
+    """Pytest: Verify HF-H2O 1 atm azeotrope, coupled vapor oligomerization, and Gibbs-Duhem area consistency."""
+    tb_az, y_az = solve_bubble_point_temperature([0.358, 0.642], 101325.0, model='HF', return_y=True)
+    assert 382.0 <= tb_az <= 388.0, f"Expected HF azeotrope boiling T ~ 385 K, got {tb_az:.2f} K"
+    assert abs(y_az[0] - 0.358) < 0.05, f"Expected azeotrope y_HF ~ x_HF = 0.358, got {y_az[0]:.3f}"
+    run_vapor_association_and_gibbs_duhem()
 
 
 if __name__ == '__main__':

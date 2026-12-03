@@ -222,6 +222,35 @@ def dielectric_mix_H2O2(dielectric_dict, T_system, M_array, x_array):
     return float(max(eps_id + eps_excess, 5.0))
 
 
+def dielectric_mix_CARO(dielectric_dict, T_system, M_array, x_array):
+    """
+    Calculate mixed-solvent dielectric constant of the 12-species Caro's acid / SPM
+    system over the 6 neutral molecular solvents:
+      indices [0, 1, 2, 3, 8, 9] = ['H2O', 'H2SO4', 'H2O2', 'H2SO5', 'SO3', 'H2S2O7']
+    using the Que et al. (2011) Eq. (13) mass-fraction mixing rule plus the
+    Gross & Taylor (1950) H2O-H2O2 excess polarization contribution.
+    """
+    mol_idx = [0, 1, 2, 3, 8, 9]
+    solv_names = ["H2O", "H2SO4", "H2O2", "H2SO5", "SO3", "H2S2O7"]
+
+    def get_eps(comp, T):
+        p = dielectric_dict[comp]
+        return p["A"] + p["B"] * ((1.0 / T) - (1.0 / p["C"]))
+
+    masses = np.array([float(x_array[idx]) * float(M_array[idx]) for idx in mol_idx], dtype=float)
+    den = float(np.sum(masses))
+    if den < 1e-25:
+        return float(get_eps("H2O", T_system))
+
+    eps_vals = np.array([get_eps(name, T_system) for name in solv_names], dtype=float)
+    eps_id = float(np.sum(masses * eps_vals) / den)
+
+    w_w = masses[0] / den
+    w_p = masses[2] / den
+    eps_excess = 6.2 * w_w * w_p * (298.15 / max(T_system, 250.0))
+    return float(max(eps_id + eps_excess, 5.0))
+
+
 
 def compute_Aj(T_system, v_mix, eps_mix):
     """

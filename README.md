@@ -1,38 +1,31 @@
-# H2SO4_evaps
+# Acid–Water Iso-Fugacity VLCE & Rotating-Wafer Film Evaporation (`H2SO4_evaps`)
 
-File is devided into the initial Kinetics parameter equations like the heat transfer coefficient and mass transfer coefficient heat capacity etc. 
+Comprehensive thermodynamic, chemical-speciation, and mesoscale thin-film evaporation solver for aqueous semiconductor wet-cleaning chemistries:
+- **Sulfuric Acid–Water–Sulfur Trioxide ($\text{H}_2\text{SO}_4\text{–H}_2\text{O–SO}_3$)** (`model="H2SO4"`)
+- **Hydrofluoric Acid–Water ($\text{HF–H}_2\text{O}$)** (`model="HF"`)
+- **Hydrogen Peroxide–Water ($\text{H}_2\text{O}_2\text{–H}_2\text{O}$)** (`model="H2O2"`)
+- **Caro's Acid / Sulfuric–Peroxide Mixture ($\text{H}_2\text{SO}_4\text{–H}_2\text{O}_2\text{–H}_2\text{SO}_5\text{–H}_2\text{O}$)** (`model="CARO"`)
 
-The model is devided into 2 scale.
-### The Micro scale:
-The reaction equilibrium among all the gas phase component and the liquid phase dissociated component is calculated using data regression parameters. 
-The gives the equilibrium concentration in the liquid phase and gas phase for 'HSO4-', 'SO4--', 'H2O', 'H3O+', 'SO3', 'H5O2+'. This gives the moles of component that will be present based on the initial concentration of H2SO4 and H2O.
+Full mathematical derivations, solver workflow diagrams, equations, validation benchmarks, and references are documented in [`acid_vle/README.md`](./acid_vle/README.md) and its synchronized typeset PDF [`acid_vle/README.pdf`](./acid_vle/README.pdf) (regenerated via `python3 acid_vle/build_readme_pdf.py`).
 
-Note: 
-- There are 8 components and 5 equilibrium constant that gives us 5 equation and 8 variables. We add a mass balance for H and S and a charge balance to complete the degree of freedoms. 
-- Adding all these equationa nd using root finding algorithm has convergenc eissue due to selection of proper initial values.
-- Hence, the initial mass and charge ablance is used to give us initial concentration of H2SO4, H2O and K3O+ with slight dissociation considered. And then these concentration is used to calculate the reaining component concentration from the reaction equilibrium.
+---
 
-Python library like the "pyequion2" is the 2nd best approach to use for this model but some charges are not present and using the thermodynamics equilibrium model from this library gives different ion concentrations. 
+## Repository Structure
 
-## Thermodynamics
+- [`acid_vle/`](./acid_vle/) — Core VLCE, speciation, 3-term liquid excess Gibbs energy (`eNRTL + PDH + Solvation/RK`, `born_scale = 0.0`), gas-phase dissociation/association, heat/mass transfer, and captive-puddle / stationary droplet–puddle reaction-transport solver:
+  - [`acid_vle/reaction.py`](./acid_vle/reaction.py) — Self-consistent liquid speciation ($\text{H}_2\text{SO}_4$ 8-species, $\text{HF}$ 6-species, $\text{H}_2\text{O}_2$ 6-species, and $\text{CARO}$ 12-species with 4-element $\text{S, H, O, Charge}$ conservation).
+  - [`acid_vle/activity_eNRTL.py`](./acid_vle/activity_eNRTL.py), [`acid_vle/activity_PDH.py`](./acid_vle/activity_PDH.py), [`acid_vle/activity_eNRTL_and_PDH.py`](./acid_vle/activity_eNRTL_and_PDH.py) — Gibbs–Duhem-exact eNRTL, mole-fraction Pitzer–Debye–Hückel (with symmetric fused-salt reference for $\text{H}_2\text{SO}_4$ & $\text{CARO}$ per Que, Song & Chen, 2011 and unsymmetric aqueous infinite-dilution reference for $\text{HF}$ & $\text{H}_2\text{O}_2$), and reaction-invariant / 4-term Redlich–Kister excess Gibbs energy models (`born_scale = 0.0`).
+  - [`acid_vle/gas_phase.py`](./acid_vle/gas_phase.py), [`acid_vle/vapour_pressure.py`](./acid_vle/vapour_pressure.py), [`acid_vle/properties.py`](./acid_vle/properties.py) — Gas-phase $\text{H}_2\text{SO}_4(\text{g}) \rightleftharpoons \text{H}_2\text{O}(\text{g}) + \text{SO}_3(\text{g})$ thermal dissociation with ternary Redlich–Kwong EOS fugacities, Schotte / Lee & Kim $(\text{HF})_{1,2,6,8}$ vapor oligomerization, Zeleznik (1991) Table 7 Gibbs–Duhem excess enthalpies & $C_p$, Hammett acidity $H_0(w, T)$, and radical/kinetic properties.
+  - [`acid_vle/vle_solver.py`](./acid_vle/vle_solver.py) — Implicit iso-fugacity VLCE flash, bubble-point, reactive ternary Caro VLCE (`evaluate_caro_vle_state`), and $T\text{–}x\text{–}y$ phase diagram engine.
+  - [`acid_vle/linking_scale.py`](./acid_vle/linking_scale.py), [`acid_vle/mass_transfer.py`](./acid_vle/mass_transfer.py), [`acid_vle/heat_transfer.py`](./acid_vle/heat_transfer.py) — Implicit stiff `BDF`/`Radau` captive-puddle rotating-wafer Two-Film evaporation solver, exothermic SPM adiabatic/coupled calorimetry, Vogt (1987) $\text{O}_2$ micro-bubble mass-transfer enhancement, and stationary (`RPM = 0`) single-droplet-into-$\text{H}_2\text{SO}_4$-puddle simulation (`simulate_caro_droplet_puddle`).
+  - [`acid_vle/tests/`](./acid_vle/tests/) & [`acid_vle/media/`](./acid_vle/media/) — Automated `pytest` validation suite and 51 publication-quality validation & parametric plots.
+- [`books/`](./books/) — Primary literature reference library for $\text{H}_2\text{SO}_4$, $\text{HF}$, $\text{H}_2\text{O}_2$, and [`books/Caros Acid/`](./books/Caros%20Acid/) (36 SPM / peroxymonosulfate papers).
+- [`presentations/H2SO4_Evaporation.pptx`](./presentations/H2SO4_Evaporation.pptx) — Technical deck covering equations, architecture, multi-acid validations, and rotating-wafer evaporation results.
 
-The Thermodynamics part is devided into two section. 
+## Running the Validation Suite
 
-The gas phase and the liquid phase from Huiling et al. 
+```bash
+python3 -m pytest acid_vle/tests/ -v
+```
 
-
-### Gas phase 
-- The gas phase fugacity is calculated using the Peng robinson equation.
-- redlich kowng equation could also be used.
-
-Python library of pyequion2 or thermopack could be used but using hard coded equation to calculate the equation of state pressure form the mixture and the activity is used. 
-
-### Liquid Phase
-  
-- The Liquid phase fugacity is calculated using the activity coefficient model.
-- This is divided into a short scale interaction using the eNRTL model. The activity for the components curently is in the order of magnitude 10-1.
-
-
-- The long scale interaction is calculated using the pitzer-debye huckle model for eelctrolytes. The activity curenty is in the oder of magnitude of infinity which is unrealistic and need to look into some error or bugs in the code.
-- The python library pyequion2 gives activity in the order of magnitude of 10-1. But has a different ions compared to the paper.
 

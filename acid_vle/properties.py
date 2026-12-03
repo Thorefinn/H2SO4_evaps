@@ -5,6 +5,7 @@ MW_H2SO4 = 98.079
 MW_H2O = 18.015
 MW_HF = 20.006
 MW_H2O2 = 34.0147
+MW_H2SO5 = 114.0784
 
 
 #########################################################################################################
@@ -295,6 +296,9 @@ def get_liquid_cp(T_K, wt_percent, model='H2SO4'):
         Cp_acid = 2628.0 + 1.8 * (T_K - 298.15)
         # Giguere et al. (1955) Table II slight negative excess specific heat
         excess_cp = -115.0 * w * (1.0 - w)
+    elif model == 'CARO':
+        # Zeleznik (1991) Table 7 H2SO4-H2O heat capacity anchor
+        return float(calculate_h2so4_excess_enthalpy(wt_percent, T_K=T_K, input_is_wt=True)['Cp_J_kg_K'])
     else:
         Cp_acid = 1380.0 + 1.85 * (T_K - 298.15)
         excess_cp = -650.0 * w * (1.0 - w)
@@ -821,6 +825,346 @@ def calculate_hf_vapor_association(T_K, P_Pa=101325.0, y_hf=1.0):
         'z_h2o': float(z_h2o),
         'oligomer_distribution': olig_dist,
         'MW_eff_hf': float(MW_eff_hf),
+    }
+
+
+#########################################################################################################
+# Zeleznik (1991) Excess Enthalpy & Heat Capacity + Caro's Acid / SPM Properties, H0 & Radical Kinetics
+#########################################################################################################
+from scipy.interpolate import CubicSpline
+
+# Exact transcription of Zeleznik (1991), J. Phys. Chem. Ref. Data 20(6), 1157-1200, Table 7 (p. 1191)
+# at T_ref = 298.150 K, P = 0.10000 MPa across x_1 = 0.00, 0.02, ..., 1.00 (1 = H2SO4, 2 = H2O):
+_ZELEZNIK_X1_GRID = np.linspace(0.0, 1.0, 51)
+
+# Dimensionless molar excess enthalpy H^(r)/RT at 298.15 K (exact 0 at pure H2O and pure H2SO4):
+_ZELEZNIK_HR_OVER_RT_298 = np.array([
+     0.0000, -0.6184, -1.2175, -1.7819, -2.3069, -2.7912, -3.2353, -3.6403, -4.0074, -4.3382,
+    -4.6341, -4.8965, -5.1264, -5.3249, -5.4929, -5.6317, -5.7422, -5.8252, -5.8816, -5.9124,
+    -5.9183, -5.9004, -5.8598, -5.7973, -5.7143, -5.6117, -5.4909, -5.3531, -5.1995, -5.0314,
+    -4.8501, -4.6566, -4.4521, -4.2377, -4.0144, -3.7834, -3.5458, -3.3026, -3.0550, -2.8041,
+    -2.5508, -2.2958, -2.0398, -1.7828, -1.5245, -1.2636, -0.9983, -0.7270, -0.4496, -0.1742,
+     0.0000,
+], dtype=float)
+
+# Dimensionless molar isobaric heat capacity Cp / R at 298.15 K (Zeleznik 1991 Table 7, p. 1191):
+_ZELEZNIK_CP_OVER_R_298 = np.array([
+     9.0620,  9.0104,  9.0941,  9.1808,  9.2273,  9.2342,  9.2160,  9.1907,  9.1749,  9.1823,
+     9.2227,  9.3025,  9.4247,  9.5889,  9.7931, 10.0326, 10.3016, 10.5931, 10.8995, 11.2130,
+    11.5259, 11.8312, 12.1223, 12.3936, 12.6407, 12.8604, 13.0507, 13.2108, 13.3414, 13.4446,
+    13.5236, 13.5827, 13.6274, 13.6634, 13.6974, 13.7362, 13.7860, 13.8528, 13.9415, 14.0558,
+    14.1973, 14.3659, 14.5588, 14.7705, 14.9936, 15.2194, 15.4397, 15.6528, 15.8759, 16.1773,
+    16.7420,
+], dtype=float)
+
+# Dimensionless molar isobaric heat capacity Cp / R at 300.00 K (Zeleznik 1991 Table 7, p. 1192):
+_ZELEZNIK_CP_OVER_R_300 = np.array([
+     9.0619,  9.0124,  9.0964,  9.1824,  9.2282,  9.2345,  9.2160,  9.1908,  9.1755,  9.1838,
+     9.2256,  9.3070,  9.4310,  9.5971,  9.8030, 10.0440, 10.3140, 10.6060, 10.9126, 11.2258,
+    11.5381, 11.8424, 12.1323, 12.4022, 12.6477, 12.8658, 13.0543, 13.2129, 13.3422, 13.4443,
+    13.5225, 13.5820, 13.6272, 13.6638, 13.6983, 13.7376, 13.7880, 13.8555, 13.9449, 14.0600,
+    14.2025, 14.3721, 14.5662, 14.7791, 15.0033, 15.2302, 15.4517, 15.6660, 15.8906, 16.1942,
+    16.7745,
+], dtype=float)
+
+_SPLINE_HE_298 = CubicSpline(_ZELEZNIK_X1_GRID, _ZELEZNIK_HR_OVER_RT_298 * R * 298.15, bc_type='natural')
+_SPLINE_CP_298 = CubicSpline(_ZELEZNIK_X1_GRID, _ZELEZNIK_CP_OVER_R_298 * R, bc_type='natural')
+_SPLINE_DCP_DT = CubicSpline(
+    _ZELEZNIK_X1_GRID, (_ZELEZNIK_CP_OVER_R_300 - _ZELEZNIK_CP_OVER_R_298) * R / 1.85, bc_type='natural'
+)
+
+
+def calculate_h2so4_excess_enthalpy(wt_or_x, T_K=298.15, input_is_wt=True):
+    """
+    Calculates Gibbs-Duhem-exact molar excess enthalpy H^E [J/mol], partial molar
+    excess enthalpies H_1^E (H2SO4) and H_2^E (H2O) [J/mol], and mixture isobaric
+    heat capacity Cp [J/(mol·K) and J/(kg·K)] of aqueous H2SO4 from Zeleznik (1991),
+    J. Phys. Chem. Ref. Data 20(6), 1157-1200, Table 7.
+
+    Enforces exact thermodynamic consistency:
+        H_1^E = H^E + (1 - x_1) * (dH^E / dx_1)
+        H_2^E = H^E - x_1 * (dH^E / dx_1)
+        dH^E / dT = Cp^E(x_1, T) = Cp(x_1, T) - [x_1 * Cp_1^0(T) + (1 - x_1) * Cp_2^0(T)]
+    """
+    T = float(np.clip(T_K, 250.0, 550.0))
+    dT = T - 298.15
+
+    if input_is_wt:
+        w = float(np.clip(wt_or_x, 0.0, 100.0)) / 100.0
+        n1 = w / 98.079
+        n2 = (1.0 - w) / 18.01528
+        x1 = float(np.clip(n1 / max(n1 + n2, 1e-30), 0.0, 1.0))
+    else:
+        x1 = float(np.clip(wt_or_x, 0.0, 1.0))
+    x2 = 1.0 - x1
+
+    hE_298 = float(_SPLINE_HE_298(x1))
+    dhE_dx1_298 = float(_SPLINE_HE_298(x1, 1))
+
+    cp_298 = float(_SPLINE_CP_298(x1))
+    dcp_dx1_298 = float(_SPLINE_CP_298(x1, 1))
+    dcp_dT = float(np.clip(_SPLINE_DCP_DT(x1), -0.05, 0.35))
+    ddcp_dx1_dT = float(np.clip(_SPLINE_DCP_DT(x1, 1), -1.0, 1.0))
+
+    cp0_w_298 = float(_SPLINE_CP_298(0.0))
+    cp0_s_298 = float(_SPLINE_CP_298(1.0))
+    dcp0_w_dT = float(_SPLINE_DCP_DT(0.0))
+    dcp0_s_dT = float(_SPLINE_DCP_DT(1.0))
+
+    cp_id_298 = x1 * cp0_s_298 + x2 * cp0_w_298
+    dcp_id_dx1_298 = cp0_s_298 - cp0_w_298
+    dcp_id_dT = x1 * dcp0_s_dT + x2 * dcp0_w_dT
+    ddcp_id_dx1_dT = dcp0_s_dT - dcp0_w_dT
+
+    cpE_298 = cp_298 - cp_id_298
+    dcpE_dx1_298 = dcp_dx1_298 - dcp_id_dx1_298
+    dcpE_dT = dcp_dT - dcp_id_dT
+    ddcpE_dx1_dT = ddcp_dx1_dT - ddcp_id_dx1_dT
+
+    # Temperature integration H^E(T) = H^E(298.15) + Cp^E(298.15)*dT + 0.5*(dCp^E/dT)*dT^2
+    hE_T = hE_298 + cpE_298 * dT + 0.5 * dcpE_dT * (dT ** 2)
+    dhE_dx1_T = dhE_dx1_298 + dcpE_dx1_298 * dT + 0.5 * ddcpE_dx1_dT * (dT ** 2)
+    if x1 <= 1e-14 or x1 >= 1.0 - 1e-14:
+        hE_T = 0.0
+
+    H1_E = hE_T + x2 * dhE_dx1_T
+    H2_E = hE_T - x1 * dhE_dx1_T
+
+    cp_mol_T = max(cp_298 + dcp_dT * dT, 55.0)
+    MW_mix_kg = (x1 * 98.079 + x2 * 18.01528) * 1e-3
+    cp_kg_T = cp_mol_T / max(MW_mix_kg, 1e-6)
+
+    return {
+        'x_H2SO4': x1,
+        'wt_H2SO4': (x1 * 98.079 / max(x1 * 98.079 + x2 * 18.01528, 1e-30)) * 100.0,
+        'H_E_J_mol': float(hE_T),
+        'H_H2SO4_E_J_mol': float(H1_E),
+        'H_H2O_E_J_mol': float(H2_E),
+        'Cp_J_mol_K': float(cp_mol_T),
+        'Cp_J_kg_K': float(cp_kg_T),
+        'Cp_E_J_mol_K': float(cpE_298 + dcpE_dT * dT),
+    }
+
+
+def calculate_caro_density(wt_acid, T_K=298.15, wt_peroxide=0.0, wt_caro=0.0):
+    """
+    Calculates liquid density [kg/m^3] of ternary/quaternary H2SO4-H2O2-H2SO5-H2O
+    (Caro's acid / Piranha / SPM) solutions using additive partial specific volumes
+    anchored to Perry's H2SO4-H2O table, Easton et al. (1952) H2O2-H2O density, and
+    Kyrki (1963) pure H2SO5 liquid density (~1740 kg/m^3 at 298.15 K).
+
+    Compatible with 2-argument calls `calculate_caro_density(wt_total_solute, T_K)`.
+    """
+    w_s = max(float(wt_acid), 0.0) / 100.0
+    w_p = max(float(wt_peroxide), 0.0) / 100.0
+    w_c = max(float(wt_caro), 0.0) / 100.0
+    w_sol = min(w_s + w_p + w_c, 0.9999)
+    if w_sol <= 1e-12:
+        return float(calculate_h2so4_density(0.0, T_K))
+
+    # Normalize if sum slightly exceeds 1
+    if w_s + w_p + w_c > 0.9999:
+        scale = 0.9999 / (w_s + w_p + w_c)
+        w_s *= scale
+        w_p *= scale
+        w_c *= scale
+
+    # Effective binary acid+water density for the sulfate/peroxysulfate electrolyte backbone
+    wt_backbone = min((w_s + w_c) / max(1.0 - w_p, 1e-6) * 100.0, 100.0)
+    rho_sw = calculate_h2so4_density(wt_backbone, T_K)
+    rho_pw = calculate_h2o2_density(100.0, T_K)
+    # Pure H2SO5 is slightly less dense than pure H2SO4 (~1740 vs 1830 kg/m^3 at 25 C; Kyrki 1963)
+    rho_caro_pure = max(1740.0 - 0.95 * (float(T_K) - 298.15), 1350.0)
+    rho_s_pure = max(calculate_h2so4_density(100.0, T_K), 1400.0)
+
+    v_spec = ((1.0 - w_p) / rho_sw) + (w_p / rho_pw) + w_c * ((1.0 / rho_caro_pure) - (1.0 / rho_s_pure))
+    return float(1.0 / max(v_spec, 1e-5))
+
+
+# Hammett acidity function H_0(w, 298.15 K) of aqueous H2SO4 (Paul & Long 1957;
+# Jorgenson & Hartter 1963; Johnson, Katritzky & Shapiro 1969, JACS 91, 6654-6657):
+_HAMMETT_WT_GRID = np.array([
+    0.0, 5.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 65.0, 70.0,
+    75.0, 80.0, 85.0, 90.0, 92.0, 94.0, 96.0, 98.0, 99.0, 100.0,
+], dtype=float)
+_HAMMETT_H0_298 = np.array([
+    0.80, -0.02, -0.43, -1.10, -1.73, -2.42, -3.38, -4.46, -5.10, -5.80,
+    -6.60, -7.52, -8.29, -8.92, -9.23, -9.59, -9.88, -10.44, -10.95, -11.93,
+], dtype=float)
+
+
+def calculate_hammett_H0(wt_h2so4, T_K=298.15):
+    """
+    Evaluates the temperature-dependent Hammett acidity function H_0(w, T) of
+    aqueous H2SO4 across 0-100 wt% and 273-523 K per Johnson, Katritzky & Shapiro
+    (1969), J. Am. Chem. Soc. 91, 6654-6657 (|H_0| attenuates inversely with T).
+    """
+    wt = float(np.clip(wt_h2so4, 0.0, 100.0))
+    T = float(np.clip(T_K, 250.0, 600.0))
+    h0_298 = float(np.interp(wt, _HAMMETT_WT_GRID, _HAMMETT_H0_298))
+    if h0_298 < 0.0:
+        return float(h0_298 * ((298.15 / T) ** 0.82))
+    return float(h0_298)
+
+
+def calculate_o2_solubility_h2so4(wt_h2so4, T_K=298.15, P_O2_Pa=101325.0):
+    """
+    Calculates dissolved O2 Henry saturation concentration c_O2,sat [mol/L] in
+    aqueous H2SO4 at temperature T_K [K] and O2 partial pressure P_O2_Pa [Pa],
+    accounting for Sechenov electrolyte salting-out (Narita et al. 1983;
+    Weisenberger & Schumpe 1996; Tromans 1998) and van 't Hoff temperature dependence.
+    """
+    T = float(np.clip(T_K, 273.15, 550.0))
+    P_atm = max(float(P_O2_Pa) / 101325.0, 0.0)
+    # Pure water O2 Henry constant at 298.15 K: 1.26e-3 M/atm, dH_sol = -12.0 kJ/mol
+    c0_w = 1.26e-3 * np.exp((-12000.0 / R) * ((1.0 / T) - (1.0 / 298.15)))
+    w = float(np.clip(wt_h2so4, 0.0, 100.0)) / 100.0
+    # Sechenov salting-out peaking around 65-75 wt% (ionic strength maximum), partial recovery in pure H2SO4
+    salting_factor = np.exp(-1.55 * w * (1.0 - 0.38 * (w ** 2)))
+    return float(max(c0_w * salting_factor * P_atm, 1e-9))
+
+
+def calculate_caro_kinetics_and_radicals(
+    T_K,
+    c_H2SO4_M,
+    c_H2O2_M,
+    c_Caro_M,
+    c_H2O_M,
+    wt_h2so4_eq,
+    K_eq_app=None,
+    pH_eff=-1.0,
+    trace_metal_ppm=0.0,
+):
+    """
+    Computes finite-rate chemical kinetics [mol/(L·s)] and quasi-steady-state
+    free-radical / singlet-oxygen concentrations [mol/L] for Caro's acid / SPM:
+
+    1. Reversible peresterification / hydrolysis (Monger & Redlich 1956, J. Phys. Chem. 60, 797;
+       Kyrki 1963; Dalleska et al. 2000, J. Phys. Chem. A 104):
+           H2SO4 + H2O2  <=>  H2SO5 + H2O     (H_0 acid-catalyzed, exact k_b = k_f / K_eq_app)
+    2. Caro's acid homolytic O-O cleavage generating hydroxyl & sulfate radicals
+       (Christenson et al. 2008; Sasahira et al. 2022, ECS Trans. 108(4), 185):
+           H2SO5 -> OH• + HSO4• (SO4•-)
+    3. H2O2 homolytic & concentrated-acid thermal decomposition
+       (Wu, Chen, Cheng, Lee & Shu 2008, J. Therm. Anal. Calorim. 93, 115; Kuhn 1957):
+           H2O2 -> 2 OH•  ->  H2O + 0.5 O2
+    4. Bimolecular cross-peroxide decomposition generating singlet oxygen 1O2
+       (Evans & Upton 1985; Goodman & Robson 1963):
+           H2SO5 + H2O2 -> H2SO4 + H2O + 1O2 -> O2(g)
+    5. Dilute/neutral Ball & Edwards (1956, JACS 78, 1125) pathway:
+           HSO5- + SO5^2- -> 2 SO4^2- + H+ + 1O2   (pKa2 = 9.40; negligible in acidic SPM)
+    """
+    T = float(np.clip(T_K, 260.0, 600.0))
+    cS = max(float(c_H2SO4_M), 0.0)
+    cP = max(float(c_H2O2_M), 0.0)
+    cC = max(float(c_Caro_M), 0.0)
+    cW = max(float(c_H2O_M), 1e-9)
+    wt_eq = float(np.clip(wt_h2so4_eq, 0.0, 100.0))
+
+    H0 = calculate_hammett_H0(wt_eq, T_K=T)
+    # Acid-catalysis enhancement factor from protonation of H2SO4 / HSO4- (Dalleska et al. 2000; Monger & Redlich 1956):
+    # Matches Monger & Redlich (1956) half-times at 25 C (~45 min at 65 wt%, ~3 min at 78 wt%, ~12 s at 88 wt%, ~2 s at 94 wt%)
+    # and < 1 s equilibration at 110-130 C in 4:1 SPM (Christenson et al. 2008).
+    acid_drive = (10.0 ** (0.48 * max(-H0 - 4.0, 0.0))) / (1.0 + 0.02 * (10.0 ** (0.48 * max(-H0 - 9.2, 0.0))))
+    arr_form = np.exp((-56500.0 / R) * ((1.0 / T) - (1.0 / 298.15)))
+    k_f = 1.65e-5 * acid_drive * arr_form  # M^-1 s^-1
+
+    if K_eq_app is None:
+        # Apparent concentration equilibrium quotient [Caro][H2O]/([H2SO4][H2O2]) fallback
+        K_eq_app = (10.0 ** (-1.92 + 0.187 * min(cS, 18.0))) * np.exp((-5720.0 / R) * ((1.0 / T) - (1.0 / 298.15)))
+    K_eq_eff = max(float(K_eq_app), 1e-8)
+    k_b = k_f / K_eq_eff
+
+    r_form_fwd = k_f * cS * cP
+    r_form_rev = k_b * cC * cW
+    r_caro_net = r_form_fwd - r_form_rev  # M/s (+ forms Caro, - hydrolyzes Caro)
+
+    # (D1) Caro homolytic O-O cleavage: H2SO5 -> OH• + SO4•- (Christenson 2008: t_1/2 ~ 1.5 h at 130 C; Sasahira 2022)
+    # Undissociated molecular H2SO5 fraction increases above 85 wt% H2SO4, accelerating O-O homolysis:
+    f_mol_caro = 1.0 / (1.0 + 10.0 ** (9.3 + H0))
+    k_hom_C = (2.8e-9 + 1.4e-8 * f_mol_caro) * np.exp((-106000.0 / R) * ((1.0 / T) - (1.0 / 298.15)))
+    if trace_metal_ppm > 0.0:
+        k_hom_C *= (1.0 + 0.35 * float(trace_metal_ppm))
+    r_hom_C = k_hom_C * cC  # M/s
+
+    # (D2) H2O2 thermal + concentrated-acid decomposition (Wu et al. 2008 Table 4; Kuhn 1957):
+    k_hom_P = 3.2e-8 * np.exp((-92000.0 / R) * ((1.0 / T) - (1.0 / 298.15)))
+    # Concentrated-acid H3O2+ catalyzed pathway + Kuhn (1957) >92 wt% acceleration:
+    acid_p_factor = 1.0 + 0.18 * (10.0 ** (0.35 * max(-H0 - 6.5, 0.0)))
+    k_dec_P = (1.8e-7 * acid_p_factor) * np.exp((-82000.0 / R) * ((1.0 / T) - (1.0 / 298.15)))
+    if trace_metal_ppm > 0.0:
+        k_dec_P *= (1.0 + 0.80 * float(trace_metal_ppm))
+    r_hom_P = k_hom_P * cP
+    r_dec_P_total = (k_hom_P + k_dec_P) * cP  # M/s
+
+    # (D3) Bimolecular cross-peroxide decomposition: H2SO5 + H2O2 -> H2SO4 + H2O + 1O2
+    k_cross = 2.4e-4 * (1.0 + 2.5 * f_mol_caro) * np.exp((-68000.0 / R) * ((1.0 / T) - (1.0 / 298.15)))
+    r_cross = k_cross * cC * cP  # M/s
+
+    # (D4) Ball & Edwards (1956) pH ~ 9.4 pathway: r_BE = k_BE * [HSO5-] * [SO5^2-]
+    pKa2_T = 9.40 - 0.012 * (T - 298.15)
+    ratio_so5_hso5 = 10.0 ** np.clip(float(pH_eff) - pKa2_T, -25.0, 2.0)
+    c_HSO5_est = cC / (1.0 + ratio_so5_hso5)
+    c_SO5_est = c_HSO5_est * ratio_so5_hso5
+    k_BE = 0.041 * np.exp((-45200.0 / R) * ((1.0 / T) - (1.0 / 298.15)))
+    r_BE = k_BE * c_HSO5_est * c_SO5_est  # M/s
+
+    # Total O2 gas generation rate [mol/(L·s)]:
+    # Each homolytic/thermal H2O2 or Caro loss yields 0.5 mol O2; each cross or BE reaction yields 1.0 mol O2
+    r_O2_gen = 0.5 * r_dec_P_total + 0.5 * r_hom_C + 1.0 * r_cross + 1.0 * r_BE
+
+    # Quasi-Steady-State Free-Radical Concentrations (Buxton et al. 1988; Neta, Huie & Ross 1988):
+    arr_diff = np.exp((-14000.0 / R) * ((1.0 / T) - (1.0 / 298.15)))
+    k_OH_P = 2.7e7 * arr_diff
+    k_OH_C = 1.7e7 * arr_diff
+    k_OH_HSO4 = 4.7e5 * arr_diff
+    k_SO4_P = 1.2e7 * arr_diff
+    k_SO4_C = 1.0e5 * arr_diff
+    k_SO4_W = 25.0 * arr_diff
+    k_term_rad = 5.0e8 * arr_diff
+
+    R_init_OH = 2.0 * r_hom_P + r_hom_C
+    R_init_SO4 = r_hom_C
+    R_init_tot = R_init_OH + R_init_SO4
+
+    # Radical sink frequencies [s^-1], floored by quadratic self-termination sqrt(2 * k_t * R_init)
+    term_floor = np.sqrt(max(2.0 * k_term_rad * R_init_tot, 1e-30))
+    sink_OH = k_OH_P * cP + k_OH_C * cC + k_OH_HSO4 * cS + term_floor + 1e2
+    c_OH_rad = R_init_OH / sink_OH
+
+    # HSO4- scavenging of OH• converts OH• into longer-lived SO4•- / HSO4• radical in concentrated H2SO4!
+    R_prod_SO4 = R_init_SO4 + (k_OH_HSO4 * cS) * c_OH_rad
+    sink_SO4 = k_SO4_P * cP + k_SO4_C * cC + k_SO4_W * min(cW / 55.5, 1.0) + term_floor + 20.0
+    c_SO4_rad = R_prod_SO4 / sink_SO4
+
+    # Peroxyl / superoxide-acid radical HO2• formed by OH•/SO4•- + H2O2, terminated via 2 HO2• -> H2O2 + O2
+    R_prod_HO2 = (k_OH_P * c_OH_rad + k_SO4_P * c_SO4_rad) * cP + (k_OH_C * c_OH_rad + k_SO4_C * c_SO4_rad) * cC
+    k_t_HO2 = 8.3e5 * arr_diff
+    c_HO2_rad = np.sqrt(max(R_prod_HO2 / max(2.0 * k_t_HO2, 1.0), 0.0))
+
+    # Singlet oxygen 1O2 concentration from cross-peroxide + Ball-Edwards, quenched at k_d ~ 2.5e5 s^-1
+    k_quench_1O2 = 2.5e5
+    c_1O2 = (r_cross + r_BE) / k_quench_1O2
+
+    return {
+        'k_f_M_s': float(k_f),
+        'k_b_M_s': float(k_b),
+        'r_form_fwd_M_s': float(r_form_fwd),
+        'r_form_rev_M_s': float(r_form_rev),
+        'r_caro_net_M_s': float(r_caro_net),
+        'r_hom_Caro_M_s': float(r_hom_C),
+        'r_hom_H2O2_M_s': float(r_hom_P),
+        'r_dec_H2O2_M_s': float(r_dec_P_total),
+        'r_cross_M_s': float(r_cross),
+        'r_BallEdwards_M_s': float(r_BE),
+        'r_O2_gen_M_s': float(r_O2_gen),
+        'r_radical_init_M_s': float(R_init_tot),
+        'c_OH_rad_M': float(c_OH_rad),
+        'c_SO4_rad_M': float(c_SO4_rad),
+        'c_HO2_rad_M': float(c_HO2_rad),
+        'c_1O2_M': float(c_1O2),
+        'H0_hammett': float(H0),
+        'f_molecular_H2SO5': float(f_mol_caro),
     }
 
 # --- Example Usage with Data from Image ---

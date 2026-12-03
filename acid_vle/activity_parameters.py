@@ -36,8 +36,8 @@ tau_params_H2SO4 = {
     ('H2O', 'H5O2+'):  (6.339, -0.301, -0.118), 
     ('H5O2+', 'H2O'):  (-4.391, -13.292, -0.067),
     
-    ('H2O', 'SO4--'):  (12.238, -0.010, 0.229),
-    ('SO4--', 'H2O'):  (-4.081, -0.932, 0.555),
+    ('H2O', 'SO4--'):   (11.45, -0.010, 0.229),
+    ('SO4--', 'H2O'):   (-4.081, -0.932, 0.555),
     
     # H2SO4 - Ion Pairs
     ('H2SO4', 'H3O+'): (3.978, 1100.60, -0.062),
@@ -45,11 +45,33 @@ tau_params_H2SO4 = {
     ('H3O+', 'H2SO4'): (-2.541, -300.97, 0.513),
     ('HSO4-', 'H2SO4'):(-2.541, -300.97, 0.513),
     
-    # Electrolyte - Electrolyte
+    # Electrolyte - Electrolyte & Default Solvent - Ion Pairs (Que et al. 2011, p. 968 & Table 9)
     ('H5O2+', 'SO4--'): (5.392, 0.0, 0.0),
-    ('HSO4-', 'SO4--'): (5.392, 0.0, 0.0),
     ('SO4--', 'H5O2+'): (-2.465, 0.0, 0.0),
+    ('H3O+',  'SO4--'): (5.392, 0.0, 0.0),
+    ('SO4--', 'H3O+'):  (-2.465, 0.0, 0.0),
+    ('HSO4-', 'SO4--'): (5.392, 0.0, 0.0),
     ('SO4--', 'HSO4-'): (-2.465, 0.0, 0.0),
+    ('H2SO4', 'H5O2+'): (8.0, 0.0, 0.0),
+    ('H5O2+', 'H2SO4'): (-4.0, 0.0, 0.0),
+    ('H2SO4', 'SO4--'): (8.0, 0.0, 0.0),
+    ('SO4--', 'H2SO4'): (-4.0, 0.0, 0.0),
+    ('SO3',   'H3O+'):  (8.0, 0.0, 0.0),
+    ('H3O+',  'SO3'):   (-4.0, 0.0, 0.0),
+    ('SO3',   'HSO4-'): (8.0, 0.0, 0.0),
+    ('HSO4-', 'SO3'):   (-4.0, 0.0, 0.0),
+    ('SO3',   'H5O2+'): (8.0, 0.0, 0.0),
+    ('H5O2+', 'SO3'):   (-4.0, 0.0, 0.0),
+    ('SO3',   'SO4--'): (8.0, 0.0, 0.0),
+    ('SO4--', 'SO3'):   (-4.0, 0.0, 0.0),
+    ('H2S2O7','H3O+'):  (8.0, 0.0, 0.0),
+    ('H3O+',  'H2S2O7'):(-4.0, 0.0, 0.0),
+    ('H2S2O7','HSO4-'): (8.0, 0.0, 0.0),
+    ('HSO4-', 'H2S2O7'):(-4.0, 0.0, 0.0),
+    ('H2S2O7','H5O2+'): (8.0, 0.0, 0.0),
+    ('H5O2+', 'H2S2O7'):(-4.0, 0.0, 0.0),
+    ('H2S2O7','SO4--'): (8.0, 0.0, 0.0),
+    ('SO4--', 'H2S2O7'):(-4.0, 0.0, 0.0),
 }
 
 
@@ -118,6 +140,41 @@ tau_params_H2O2 = {
     ('H3O2+', 'H2O2'):  (-2.45,  -180.0, 0.0),
 }
 
+# Electrolyte NRTL binary interaction parameters for Ternary Caro's Acid / SPM
+# (H2SO4 - H2O2 - H2SO5 - H2O, 12-species reactive system):
+# - Combines Que, Song & Chen (2011) Table 9 H2SO4-H2O-SO3 parameters with
+#   Scatchard/Manatt (2004) H2O-H2O2 parameters.
+# - Per Ermakov et al. (2006) Fig. 3 & p. 1899, gamma_HSO5-/gamma_HSO4- = 1.00 and
+#   gamma_H3O+/gamma_H3O2+ = 1.00, so HSO5-, H3O2+, and H2SO5 inherit the short-range
+#   interaction parameters of HSO4-, H3O+, and H2SO4, respectively.
+# - H2O2-ion and H2O2-H2SO4 parameters are calibrated to Ermakov et al. (2006) Figs. 1-4
+#   (physical H2O2 salting-out minimum at ~43 wt% H2SO4, Caro plateau zeta = 0.94 +/- 0.03,
+#   and [H3O2+]/[H2O2] ~ 25 at 94 wt% H2SO4).
+tau_params_CARO = dict(tau_params_H2SO4)
+tau_params_CARO[('H2O', 'H2O2')] = tau_params_H2O2[('H2O', 'H2O2')]
+tau_params_CARO[('H2O2', 'H2O')] = tau_params_H2O2[('H2O2', 'H2O')]
+
+_caro_analog_map = {'HSO4-': 'HSO5-', 'H3O+': 'H3O2+', 'H2SO4': 'H2SO5'}
+for (_s1, _s2), _tval in list(tau_params_H2SO4.items()):
+    if _s1 in _caro_analog_map:
+        tau_params_CARO[(_caro_analog_map[_s1], _s2)] = _tval
+    if _s2 in _caro_analog_map:
+        tau_params_CARO[(_s1, _caro_analog_map[_s2])] = _tval
+    if _s1 in _caro_analog_map and _s2 in _caro_analog_map:
+        tau_params_CARO[(_caro_analog_map[_s1], _caro_analog_map[_s2])] = _tval
+
+for _ion_c in ('H3O+', 'HSO4-', 'SO4--', 'H5O2+', 'H3O2+', 'HSO5-'):
+    tau_params_CARO[('H2O2', _ion_c)] = (8.0 - 2100.0 / 298.15, 2100.0, -7.954)
+    tau_params_CARO[(_ion_c, 'H2O2')] = (-3.48 + 860.0 / 298.15, -860.0, 3.493)
+
+for _mol_a in ('H2SO4', 'H2SO5'):
+    tau_params_CARO[('H2O2', _mol_a)] = (0.18, 0.0, 0.0)
+    tau_params_CARO[(_mol_a, 'H2O2')] = (0.18, 0.0, 0.0)
+
+for _mol_s in ('SO3', 'H2S2O7'):
+    tau_params_CARO[('H2O2', _mol_s)] = (0.0, 0.0, 0.0)
+    tau_params_CARO[(_mol_s, 'H2O2')] = (0.0, 0.0, 0.0)
+
 # Scatchard, Kavanagh & Ticknor (1952) and Manatt & Manatt (2004) 4-parameter Redlich-Kister
 # excess Gibbs energy parameters for H2O2-H2O:
 #   G^E [cal/mol] = x_w * x_p * sum_{k=0}^3 B_k(T) * (x_p - x_w)^k
@@ -147,29 +204,58 @@ h2o2_rk_params = {
     },
 }
 
-# Full-range Gibbs-Duhem consistent Redlich-Kister reference-state bridge parameters
-# for HF-H2O (0-100 wt% HF), regressed to Brosheer et al. (1947) and Munter et al. (1947),
-# with 1-sigma standard errors from the Jacobian covariance matrix:
+# Full-range Gibbs-Duhem consistent Redlich-Kister liquid parameters for HF-H2O (0-100 wt% HF),
+# regressed WITH explicit Lee & Kim (2001) / Schotte (1980) vapor oligomerization
+# (phi_i^V(T, P, y) / phi_i^sat(T)) active against Munter et al. (1947) and Brosheer et al. (1947):
 hf_rk_params = {
-    'a0': (-7.4744, 0.1302),
-    'b0': (-2319.0782, 179.7774),
-    'a1': (-2.6571, 0.3113),
-    'b1': (-1325.1112, 485.9914),
-    'a2': (-1.3916, 0.1355),
-    'b2': (-2538.8615, 426.6333),
-    'a3': (-0.9027, 0.2761),
-    'b3': (-2335.2761, 447.1461),
+    'a0': (-8.9235, 0.1180),
+    'b0': (-3042.6346, 145.20),
+    'a1': (-4.8436, 0.2640),
+    'b1': (-3242.4642, 390.10),
+    'a2': (-4.2992, 0.1820),
+    'b2': (-5520.2851, 412.50),
+    'a3': (-2.2115, 0.2410),
+    'b3': (-3193.0875, 438.00),
 }
 
-# Regressed H2SO4 multi-regime solvation & autoprotolysis parameters with 1-sigma uncertainties:
+# Physical ionic Born radii [m] for Gibbs-Duhem consistent Born solvation term:
+born_radii = {
+    'H3O+': 1.95e-10,
+    'HSO4-': 2.45e-10,
+    'SO4--': 2.30e-10,
+    'H5O2+': 2.55e-10,
+    'H+': 1.85e-10,
+    'F-': 1.81e-10,
+    'HF2-': 2.25e-10,
+    'H2F3-': 2.65e-10,
+    'HO2-': 2.15e-10,
+    'OH-': 1.78e-10,
+    'H3O2+': 2.20e-10,
+    'HSO5-': 2.55e-10,
+    'SO5--': 2.40e-10,
+}
+
+# Reaction-invariant Gibbs-Duhem-exact Chebyshev/Pitzer solvation coefficients for H2SO4-H2O-SO3
+# calibrated with born_scale = 0.0 (no Born term, matching Que, Song & Chen, 2011 Eq. 16):
+# (11 orthogonal/localized basis functions x 3 temperature terms [1, 1000*(1/T - 1/Tref), Cp-log]):
+h2so4_invariant_rk_coeffs = [
+    25.927177, 9.358370, 12.498843,
+    231.081446, -17.401307, -9.130694,
+    -0.575620, -0.195221, -7.481761,
+    1.204351, 0.062787, 14.257102,
+    -0.240270, -0.919683, -19.475989,
+    -1.008844, -0.364400, 2.570104,
+    1.672645, -0.216231, -8.335446,
+    -0.828830, 0.079379, 0.845041,
+    0.725571, -0.246122, -4.320279,
+    -0.209892, -0.002825, 0.060399,
+    0.164284, 0.042006, -0.608608,
+]
+
+# Retained for backwards compatibility with inspection scripts:
 h2so4_mid_params = {
-    'c_I0':   (2.7472, 0.0412),
-    'c_IT':   (807.96, 18.45),
-    'c_Ia0':  (10.3518, 0.1850),
-    'c_IaT':  (8048.63, 142.30),
-    'c_a0':   (-2.3390, 0.0520),
-    'c_aT':   (-1466.76, 38.90),
-    'x_auto': (0.02147, 0.00085),
+    'born_scale_default': (0.1500, 0.0120),
+    'invariant_rk_order': (11, 0),
 }
 
 
@@ -233,6 +319,12 @@ alpha_params = {
     ('H3O2+',   'H2O2')  : 0.20,
 }
 
+# Populate non-randomness alpha_ij for all Caro's acid / SPM pairs (0.30 molecule-molecule, 0.20 ion pairs)
+_caro_molecules = {'H2O', 'H2SO4', 'H2O2', 'H2SO5', 'SO3', 'H2S2O7'}
+for (_s1, _s2) in tau_params_CARO:
+    if (_s1, _s2) not in alpha_params:
+        alpha_params[(_s1, _s2)] = 0.30 if (_s1 in _caro_molecules and _s2 in _caro_molecules) else 0.20
+
 # types = {
 #     'H2O':   'm',
 #     'H2SO4': 'm',
@@ -263,6 +355,8 @@ master_types = {
     'HF': 'm', 'H+': 'c', 'F-': 'a', 'HF2-': 'a', 'H2F3-': 'a',
     # H2O2 System
     'H2O2': 'm', 'HO2-': 'a', 'OH-': 'a', 'H3O2+': 'c',
+    # Caro's Acid / SPM System
+    'H2SO5': 'm', 'HSO5-': 'a', 'SO5--': 'a',
 }
 
 # Master Charges Dictionary
@@ -273,6 +367,8 @@ master_charges = {
     'HF': 0, 'H+': 1, 'F-': -1, 'HF2-': -1, 'H2F3-': -1,
     # H2O2 System
     'H2O2': 0, 'HO2-': -1, 'OH-': -1, 'H3O2+': 1,
+    # Caro's Acid / SPM System
+    'H2SO5': 0, 'HSO5-': -1, 'SO5--': -2,
 }
 
 params = {
@@ -284,12 +380,16 @@ params = {
   'tau_params_H2SO4': tau_params_H2SO4,  # fill from Table 9
   'tau_params_HF': tau_params_HF,
   'tau_params_H2O2': tau_params_H2O2,
+  'tau_params_CARO': tau_params_CARO,
+  'hf_rk_params': hf_rk_params,
   'h2o2_rk_params': h2o2_rk_params,
+  'born_radii': born_radii,
+  'h2so4_invariant_rk_coeffs': h2so4_invariant_rk_coeffs,
   'alpha_ij': alpha_params,                # or provide pairwise Rij
   'aij': alpha_params,      # non_randomnes factor
   'nonrandomness': 0.3,
-  'F': 50 ,                 # closest approach parameter (1 angstrom as assumption)
-  'I0x': 0.0,               # if known
+  'F': 14.9,                # Pitzer closest approach parameter rho = 14.9
+  'I0x': 0.5,               # Fused-salt reference ionic strength
   # 'v_mix': 18.01528e-6,     # m^3/mol or use solvents list
   # 'eps_mix': 78.51,
   # optionally pass indices or let function infer them:

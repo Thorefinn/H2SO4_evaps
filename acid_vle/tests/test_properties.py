@@ -225,6 +225,18 @@ def validate_marangoni_vs_centrifugal():
     print(f"  Saved: {out_path}")
 
 
+def test_properties_and_humidity_units():
+    """Pytest: Verify Perry's H2SO4 density, Sherwood correlation, and water_mole_fraction Kelvin/Celsius safety."""
+    rho_w = calculate_h2so4_density(0.0, 298.15)
+    rho_96 = calculate_h2so4_density(96.0, 298.15)
+    assert abs(rho_w - 997.05) / 997.05 < 0.01
+    assert 1825.0 <= rho_96 <= 1845.0
+    y_k, _ = water_mole_fraction(298.15, RH=0.40, P_total=101325.0)
+    y_c, _ = water_mole_fraction(25.0, RH=0.40, P_total=101325.0)
+    assert np.isclose(y_k, y_c, rtol=1e-6)
+    assert 0.010 <= y_k <= 0.015
+
+
 if __name__ == "__main__":
     validate_h2so4_density()
     validate_sherwood_vs_rpm()

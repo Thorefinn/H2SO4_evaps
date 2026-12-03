@@ -17,19 +17,38 @@ from activity_parameters import params
 from reaction import rxn_equi, calculate_sulfuric_equilibrium
 from activity_eNRTL_and_PDH import eNRTL_activity_coefficients
 from vapour_pressure import get_psat_water, get_psat_h2so4_extended, antopine_pressure
-from vle_solver import generate_Txy_diagram
+from vle_solver import generate_Txy_diagram, _evaluate_thermo_state, solve_bubble_point_temperature
 
 
 # ==============================================================================
 # 1. T-x-y Diagram Validation vs. Abel (1946) Experimental Boiling/Dew Data
-#    (From h2so4_vle.ipynb Cells 76-79)
 # ==============================================================================
 def validate_txy_abel():
     print("\n--- [1/3] Running T-x-y Diagram Validation vs. Abel (1946) ---")
     P_system = 101325.0
-    T_arr, x_arr, y_arr, c_x_arr, c_y_arr = generate_Txy_diagram(
-        P_system=P_system, num_x_len=60, model="H2SO4"
-    )
+    # Dense sampling near the 98.3-99 wt% maximum-boiling azeotrope
+    x_custom = np.unique(np.concatenate([
+        np.linspace(0.0, 0.85, 42),
+        np.linspace(0.86, 1.0, 28),
+    ]))
+    T_list, x_list, y_list, cx_list, cy_list = [], [], [], [], []
+    for xa in x_custom:
+        xw = 1.0 - xa
+        tb, yeq = solve_bubble_point_temperature([xa, xw], P_system, model="H2SO4", return_y=True)
+        if tb is not None and yeq is not None:
+            ya, yw = float(yeq[0]), float(yeq[1])
+            T_list.append(tb)
+            x_list.append(xa)
+            y_list.append(ya)
+            cx_list.append((xa * 98.079) / (xa * 98.079 + xw * 18.01528))
+            cy_list.append((ya * 98.079) / (ya * 98.079 + yw * 18.01528))
+
+    T_arr = np.array(T_list)
+    x_arr = np.array(x_list)
+    y_arr = np.array(y_list)
+    c_x_arr = np.array(cx_list)
+    c_y_arr = np.array(cy_list)
+    idx_az = int(np.argmax(T_arr))
 
     data_abel = {
         "wt_percent": [0.0, 60.0, 80.0, 85.0, 90.0, 93.19, 95.0, 98.3],
@@ -49,8 +68,16 @@ def validate_txy_abel():
     plt.figure(figsize=(10, 6))
     plt.plot(x_exp, T_exp_C, "ro", markersize=8, label="Exp. Bubble Data (Abel, 1946)")
     plt.plot(x_e_boil, T_exp_boil_C, "rs", markersize=7, alpha=0.7, label="Exp. Dew Data (Abel, 1946)")
-    plt.plot(c_x_arr * 100.0, T_arr - 273.15, "b-", linewidth=2, label="Simulated Bubble Point (Liquid)")
-    plt.plot(c_y_arr * 100.0, T_arr - 273.15, "r--", linewidth=2, label="Simulated Dew Point (Vapor)")
+    plt.plot(c_x_arr * 100.0, T_arr - 273.15, "b-", linewidth=2.2, label="Simulated Bubble Point (Liquid)")
+    plt.plot(c_y_arr * 100.0, T_arr - 273.15, "r--", linewidth=2.2, label="Simulated Dew Point (Reactive Vapor)")
+    plt.plot(
+        c_x_arr[idx_az] * 100.0,
+        T_arr[idx_az] - 273.15,
+        "y*",
+        markersize=14,
+        markeredgecolor="k",
+        label=f"Max-Boiling Azeotrope ({c_x_arr[idx_az]*100:.1f} wt%, {T_arr[idx_az]-273.15:.1f}°C)",
+    )
 
     for i in range(1, len(x_exp)):
         plt.annotate(
@@ -64,8 +91,8 @@ def validate_txy_abel():
 
     plt.xlabel("Concentration wt% H2SO4", fontsize=12)
     plt.ylabel("Temperature (°C)", fontsize=12)
-    plt.title("T-x-y Diagram Validation: H2SO4-H2O System (1 atm) vs. Abel (1946)", fontsize=14)
-    plt.legend()
+    plt.title("T-x-y Diagram Validation: H2SO4-H2O-SO3 System (1 atm) vs. Abel (1946)", fontsize=13.5)
+    plt.legend(loc="upper left")
     plt.grid(True, which="both", linestyle="--", linewidth=0.5)
     plt.tight_layout()
     out_path_wt = os.path.join(MEDIA_DIR, "h2so4_txy_abel_validation.png")
@@ -75,18 +102,27 @@ def validate_txy_abel():
 
     # Plot 1B: Mole Fraction vs Temperature (K)
     plt.figure(figsize=(9, 6))
-    plt.plot(x_arr, T_arr, "b-", linewidth=2, label="Bubble Point (Liquid)")
-    plt.plot(y_arr, T_arr, "r--", linewidth=2, label="Dew Point (Vapor)")
+    plt.plot(x_arr, T_arr, "b-", linewidth=2.2, label="Bubble Point (Liquid)")
+    plt.plot(y_arr, T_arr, "r--", linewidth=2.2, label="Dew Point (Apparent Binary Vapor)")
+    plt.plot(
+        x_arr[idx_az],
+        T_arr[idx_az],
+        "y*",
+        markersize=14,
+        markeredgecolor="k",
+        label=f"Max-Boiling Azeotrope ($x_a$={x_arr[idx_az]:.3f}, {T_arr[idx_az]:.1f} K)",
+    )
     plt.xlabel("Mole Fraction H2SO4", fontsize=12)
     plt.ylabel("Temperature (K)", fontsize=12)
-    plt.title("T-x-y Diagram (Mole Fraction Basis) for H2SO4-H2O at 1 atm", fontsize=14)
-    plt.legend()
+    plt.title("T-x-y Diagram (Mole Fraction Basis) for H2SO4-H2O-SO3 at 1 atm", fontsize=13.5)
+    plt.legend(loc="upper left")
     plt.grid(True, linestyle="--", alpha=0.7)
     plt.tight_layout()
     out_path_mol = os.path.join(MEDIA_DIR, "h2so4_txy_molefrac_validation.png")
     plt.savefig(out_path_mol, dpi=300)
     plt.close()
     print(f"  Saved: {out_path_mol}")
+    return c_x_arr[idx_az] * 100.0, T_arr[idx_az] - 273.15
 
 
 # ==============================================================================
@@ -212,27 +248,18 @@ def validate_both_partial_pressures_gmitro():
     for idx, (T_val, ref) in enumerate(gmitro_data.items()):
         ax = axes[idx]
         wt_ref = np.array(ref["wt"], dtype=float)
+        # Note: p_h2o is tabulated in atm (* 101325 Pa/atm), while p_h2so4 is tabulated in mmHg (* 133.322 Pa/mmHg)
         p_h2o_ref_pa = np.array(ref["p_h2o"], dtype=float) * 101325.0
-        p_h2so4_ref_pa = np.array(ref["p_h2so4"], dtype=float) * 101325.0
+        p_h2so4_ref_pa = np.array(ref["p_h2so4"], dtype=float) * 133.322368
 
         p_h2o_model, p_h2so4_model = [], []
         for w in wt_ref:
             x_acid = (w / MW_S) / (w / MW_S + (100.0 - w) / MW_W)
             x_water = 1.0 - x_acid
 
-            K_eq = rxn_equi(A, B, T_val)
-            spec = calculate_sulfuric_equilibrium(K_eq, x_acid, x_water)
-            total = sum(spec.values())
-            x_spec = np.array([spec[s] for s in species_H2SO4]) / total
-
-            res = eNRTL_activity_coefficients(species_H2SO4, x_spec, T_val, 101325.0, params, w, model="H2SO4")
-            gammas = np.exp(res["ln_gamma"])
-
-            Psat_W = get_psat_water(T_val)
-            Psat_S = antopine_pressure(36.725, -9544.7, 0, 0.00022, -1.8261, 0, 2, T_val)
-
-            p_h2o_model.append(x_spec[0] * gammas[0] * Psat_W)
-            p_h2so4_model.append(x_spec[1] * gammas[1] * Psat_S)
+            thermo = _evaluate_thermo_state(x_acid, x_water, x_acid, x_water, T_val, 101325.0, model="H2SO4")
+            p_h2o_model.append(thermo["f_L_H2O"])
+            p_h2so4_model.append(thermo["f_L_H2SO4_molecular"])
 
         ax.plot(wt_ref, p_h2o_ref_pa, "bo", label="Gmitro Data (H2O)")
         ax.plot(wt_ref, p_h2o_model, "b-", linewidth=2, label="eNRTL Model (H2O)")
@@ -253,6 +280,15 @@ def validate_both_partial_pressures_gmitro():
     plt.savefig(out_path, dpi=300)
     plt.close()
     print(f"  Saved: {out_path}")
+
+
+def test_h2so4_txy_and_azeotrope():
+    """Pytest: Verify H2SO4-H2O-SO3 1 atm maximum-boiling azeotrope and Gmitro partial pressures."""
+    wt_az, T_az_C = validate_txy_abel()
+    assert 97.5 <= wt_az <= 99.5, f"Expected H2SO4 azeotrope near 98.3-99.0 wt%, got {wt_az:.2f} wt%"
+    assert 325.0 <= T_az_C <= 345.0, f"Expected azeotrope T near 330-338 C, got {T_az_C:.2f} C"
+    validate_water_partial_pressure_gmitro()
+    validate_both_partial_pressures_gmitro()
 
 
 if __name__ == "__main__":

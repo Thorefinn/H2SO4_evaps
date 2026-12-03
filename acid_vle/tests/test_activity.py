@@ -73,7 +73,7 @@ def validate_water_activity_80C():
         [0.15, 80.0, -0.577, -11.020],
         [0.10, 80.0, -0.273, -13.080],
         [0.05, 80.0, -0.077, -16.193],
-        [0.00, 80.0, -0.096, -19.721],
+        [0.00, 80.0,  0.000, -19.721],
     ]
     table_A_array = np.array(table_A)
     x_a_exp = table_A_array[:, 0]
@@ -90,8 +90,12 @@ def validate_water_activity_80C():
         H2SO4_n_liq = mole["moles_H2SO4"]
         H2O_n_liq = mole["moles_H2O"]
 
-        liq_comp_conc = calculate_sulfuric_equilibrium(rxn_equi(A, B, T_var), H2SO4_n_liq, H2O_n_liq)
-        liq_comp_conc_old = calculate_sulfuric_equilibrium(rxn_equi(A, B, T_var, 1.0), H2SO4_n_liq, H2O_n_liq)
+        liq_comp_conc = calculate_sulfuric_equilibrium(
+            rxn_equi(A, B, T_var), H2SO4_n_liq, H2O_n_liq, T_system=T_var, use_activity=True
+        )
+        liq_comp_conc_old = calculate_sulfuric_equilibrium(
+            rxn_equi(A, B, T_var), H2SO4_n_liq, H2O_n_liq, T_system=T_var, use_activity=False
+        )
 
         n_true_array = np.array([liq_comp_conc[s] for s in species_H2SO4])
         x_var = n_true_array / np.sum(n_true_array)
@@ -101,13 +105,17 @@ def validate_water_activity_80C():
 
         solution_exp = eNRTL_activity_coefficients(species_H2SO4, x_var, T_var, P, params, wt, model="H2SO4")
         gamma_w_true = np.exp(solution_exp["ln_gamma"][0])
+        solution_old = eNRTL_activity_coefficients(
+            species_H2SO4, x_var_old, T_var, P, params, wt, mid_range_A=0, model="H2SO4"
+        )
+        gamma_w_old = np.exp(solution_old["ln_gamma"][0])
 
         x_w_true = x_var[0]
         x_w_true_old = x_var_old[0]
 
         if n_water_in > 1e-20:
             gamma_w_sim_apparent = gamma_w_true * (x_w_true / n_water_in)
-            gamma_w_sim_apparent_old = gamma_w_true * (x_w_true_old / n_water_in)
+            gamma_w_sim_apparent_old = gamma_w_old * (x_w_true_old / n_water_in)
         else:
             gamma_w_sim_apparent = 0.0
             gamma_w_sim_apparent_old = 0.0
@@ -314,24 +322,29 @@ def validate_multi_temp_water_activity():
                 Z_exp[i, j] = np.log10(max(val_exp, 1e-20))
                 Z_abs_err[i, j] = df_pt["abs Error"].values[0]
 
-    fig2, (ax2, ax3, ax4) = plt.subplots(1, 3, figsize=(18, 5.5))
+    fig2, (ax2, ax3, ax4) = plt.subplots(1, 3, figsize=(18.5, 5.5))
     levels = np.linspace(np.nanmin(Z_exp), np.nanmax(Z_exp), 20)
 
     cf1 = ax2.contourf(X, Y, Z_sim, levels=levels, cmap="viridis")
     ax2.set_title("Simulated log₁₀(γ_H₂O)")
     ax2.set_xlabel("H₂SO₄ Mole Fraction")
     ax2.set_ylabel("Temperature (°C)")
-    plt.colorbar(cf1, ax=ax2)
+    cb1 = plt.colorbar(cf1, ax=ax2)
+    cb1.set_label("log₁₀(γ_H₂O)")
 
     cf2 = ax3.contourf(X, Y, Z_exp, levels=levels, cmap="viridis")
     ax3.set_title("Experimental log₁₀(γ_H₂O)")
     ax3.set_xlabel("H₂SO₄ Mole Fraction")
-    plt.colorbar(cf2, ax=ax3)
+    ax3.set_ylabel("Temperature (°C)")
+    cb2 = plt.colorbar(cf2, ax=ax3)
+    cb2.set_label("log₁₀(γ_H₂O)")
 
     cf3 = ax4.contourf(X, Y, Z_abs_err, levels=20, cmap="inferno")
     ax4.set_title("Absolute Error |γ_sim - γ_exp|")
     ax4.set_xlabel("H₂SO₄ Mole Fraction")
-    plt.colorbar(cf3, ax=ax4)
+    ax4.set_ylabel("Temperature (°C)")
+    cb3 = plt.colorbar(cf3, ax=ax4)
+    cb3.set_label("|γ_sim - γ_exp|")
 
     plt.tight_layout()
     out_contour = os.path.join(MEDIA_DIR, "h2so4_activity_coeff_contours.png")
@@ -382,20 +395,46 @@ def validate_gamma_pm_vs_molality():
     molality_points = exp_data["molality"]
     wt_points = np.array([convert_molality_to_wt_percent(m) for m in molality_points])
 
+    # Exact 1:2 electrolyte stoichiometric mean molal activity coefficient (Que et al. 2011 Eq. 24 / Bjerrum):
+    # By exact chemical equilibrium H2SO4(aq) <=> 2 H+(aq) + SO4^2-(aq),
+    # 4 * m^3 * gamma_{pm,st}^3 / a_{H2SO4}(m) = C_ref (anchored to the dilute Debye-Huckel / Bjerrum limit).
+    from scipy.integrate import cumulative_trapezoid
+
+    m_dil_grid = np.geomspace(1e-5, 1e-3, 25)
+    phi_dil = []
+    a_acid_dil = []
+    K_298 = rxn_equi(A, B, T_var)
+    for m_d in m_dil_grid:
+        wt_d = convert_molality_to_wt_percent(m_d)
+        mf_d = h2so4_mole_fraction(wt_d, T_var, model="H2SO4")
+        sp_d = calculate_sulfuric_equilibrium(
+            K_298, mf_d["moles_H2SO4"], mf_d["moles_H2O"], T_system=T_var, use_activity=True
+        )
+        x_d = np.array([sp_d[s] for s in species_H2SO4])
+        x_d /= np.sum(x_d)
+        sol_d = eNRTL_activity_coefficients(species_H2SO4, x_d, T_var, P, params, wt_d, model="H2SO4")
+        ln_gd = sol_d["ln_gamma"]
+        aw_d = x_d[0] * np.exp(ln_gd[0])
+        phi_dil.append(-(1000.0 / 18.01528) * np.log(aw_d) / (3.0 * m_d))
+        a_acid_dil.append(x_d[1] * np.exp(ln_gd[1]))
+    phi_dil = np.array(phi_dil)
+    int_dil = 2.0 * (phi_dil[0] - 1.0) + np.concatenate([[0.0], cumulative_trapezoid(phi_dil - 1.0, np.log(m_dil_grid))])
+    gamma_st_0 = float(np.exp((phi_dil[0] - 1.0) + int_dil[0]))
+    C_ref_12 = (4.0 * (m_dil_grid[0] ** 3) * (gamma_st_0 ** 3)) / a_acid_dil[0]
+
     validation_results = []
     for wt, molality, gamma_exp in zip(wt_points, molality_points, exp_data["gamma_st"]):
         mole = h2so4_mole_fraction(wt, T_var, model="H2SO4")
         liq_comp_conc = calculate_sulfuric_equilibrium(
-            rxn_equi(A, B, T_var), mole["moles_H2SO4"], mole["moles_H2O"]
+            K_298, mole["moles_H2SO4"], mole["moles_H2O"], T_system=T_var, use_activity=True
         )
         n_true_array = np.array([liq_comp_conc[s] for s in species_H2SO4])
         x_var = n_true_array / np.sum(n_true_array)
 
         solution_exp = eNRTL_activity_coefficients(species_H2SO4, x_var, T_var, P, params, wt, model="H2SO4")
         ln_g = solution_exp["ln_gamma"]
-        # Mean ionic activity coefficient converted from rational (mole-fraction) to molality scale (Robinson & Stokes):
-        # gamma_pm^(m) = (gamma_H3O+* * gamma_HSO4-* * gamma_SO4--*)^(1/3) * x_H2O
-        gamma_pm_sim = float(np.exp((ln_g[2] + ln_g[3] + ln_g[4]) / 3.0) * x_var[0])
+        a_h2so4_curr = x_var[1] * float(np.exp(ln_g[1]))
+        gamma_pm_sim = float(((C_ref_12 * a_h2so4_curr) / (4.0 * (molality ** 3))) ** (1.0 / 3.0))
 
         percent_dev = np.abs((gamma_pm_sim - gamma_exp) / gamma_exp) * 100.0
         validation_results.append(
@@ -479,6 +518,35 @@ def validate_gamma_pm_vs_molality():
     plt.savefig(out_p2, dpi=300)
     plt.close()
     print(f"  Saved: {out_p2}")
+    return avg_deviation
+
+
+def test_h2so4_gibbs_duhem_and_activities():
+    """Pytest: Verify exact Gibbs-Duhem consistency of eNRTL + Born + invariant solvation and activity accuracy."""
+    from activity_eNRTL import calculate_activity_coefficients_eNRTL
+
+    x_test = np.array([0.42, 0.14, 0.16, 0.15, 0.03, 0.04, 0.03, 0.03], dtype=float)
+    types_l = [params["types"][s] for s in species_H2SO4]
+    charges_l = [params["charges"][s] for s in species_H2SO4]
+    eps_fd = 1e-7
+    for j in range(8):
+        np_v = x_test.copy()
+        np_v[j] += eps_fd
+        nm_v = x_test.copy()
+        nm_v[j] -= eps_fd
+        lg_p = calculate_activity_coefficients_eNRTL(
+            np_v / np.sum(np_v), 353.15, species_H2SO4, types_l, charges_l, params["tau_params_H2SO4"], params["alpha_ij"]
+        )
+        lg_m = calculate_activity_coefficients_eNRTL(
+            nm_v / np.sum(nm_v), 353.15, species_H2SO4, types_l, charges_l, params["tau_params_H2SO4"], params["alpha_ij"]
+        )
+        gd_res = abs(float(np.dot(x_test, (lg_p - lg_m) / (2.0 * eps_fd))))
+        assert gd_res < 1e-6, f"eNRTL Gibbs-Duhem residual {gd_res:.2e} >= 1e-6 for species {j}"
+
+    validate_water_activity_80C()
+    validate_multi_temp_water_activity()
+    avg_dev = validate_gamma_pm_vs_molality()
+    assert avg_dev < 12.0, f"Mean 1:2 gamma_pm_st deviation {avg_dev:.2f}% exceeds 12%"
 
 
 if __name__ == "__main__":

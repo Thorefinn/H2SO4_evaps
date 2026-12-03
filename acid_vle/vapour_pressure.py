@@ -39,62 +39,42 @@ def get_psat_water(T):
     ln_P = A + B/T + C*np.log(T) + D*(T**E)
     return np.exp(ln_P)
 
-# DIPPR 101 function for H2SO4
+# Pure liquid H2SO4 vapor pressure (Que, Song & Chen 2011, Table 2 Eq. 50)
 def get_psat_h2so4_extended(T):
     """
-    Calculate Vapor Pressure of Pure H2SO4.
-    Equation: log10(P_mmHg) = A + (B/T) + C*log10(T) + D*T + E*T^2
-    
+    Calculate Vapor Pressure of Pure Liquid H2SO4.
+    Equation (Que et al. 2011, Table 2 Eq. 50):
+        ln(P_Pa) = 36.725 - 9544.7 / T + 0.00022 * T - 1.8261 * ln(T)
+
     Units:
-      Input T: Kelvin
-      Output P: mmHg
+      Input T: Kelvin (K)
+      Output P: Pascals (Pa)
     """
-    
-    T = max(283.15, min(T, 700.0))
+    T_clamped = float(np.clip(T, 260.0, 900.0))
+    ln_p = 36.725 - (9544.7 / T_clamped) + 0.00022 * T_clamped - 1.8261 * np.log(T_clamped)
+    return float(np.exp(ln_p))
 
-    
-    # A = 2.0582
-    A = 1.01
-    B = -4192.9
-    C = 3.2578
-    D = -1.1224e-3
-    E = 5.537e-7
 
-    # Calculate log10(P)
-    log_p = A + (B / T) + (C * np.log10(T)) + (D * T) + (E * T**2)
-    
-    # Convert from log10(mmHg) to mmHg
-    P_mmHg = 10**log_p
-    
-    return P_mmHg*133.332
-
-# Alternative function for H2SO4 vapor pressure using Yaws' data
+# Alternative function for H2O vapor pressure using Yaws' data
 def get_psat_h20_yaws(T):
     """
-    Calculate Vapor Pressure of Pure H2SO4.
+    Calculate Vapor Pressure of Pure Water (Yaws correlation).
     Equation: log10(P_mmHg) = A + (B/T) + C*log10(T) + D*T + E*T^2
-    
-    Units:
-      Input T: Kelvin
-      Output P: mmHg
-    """
-    
-    T = max(273, min(T, 647))
 
-    
+    Units:
+      Input T: Kelvin (K)
+      Output P: Pascals (Pa)
+    """
+    T_clamped = float(np.clip(T, 273.15, 647.0))
     A = 29.8605
     B = -3152.2
     C = -7.3037
-    D = 0.0000000024247
-    E = 0.000001809
+    D = 2.4247e-9
+    E = 1.809e-6
 
-    # Calculate log10(P)
-    log_p = A + (B / T) + (C * np.log10(T)) + (D * T) + (E * T**2)
-    
-    # Convert from log10(mmHg) to mmHg
-    P_mmHg = 10**log_p
-    
-    return P_mmHg*133.332
+    log_p = A + (B / T_clamped) + (C * np.log10(T_clamped)) + (D * T_clamped) + (E * (T_clamped ** 2))
+    P_mmHg = 10.0 ** log_p
+    return float(P_mmHg * 133.322368)
 
 
 #  Peng-Robinson EOS solver for molar volume and fugacity coefficient

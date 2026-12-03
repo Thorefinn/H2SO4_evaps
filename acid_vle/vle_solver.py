@@ -1,7 +1,11 @@
 import numpy as np
 from scipy.optimize import brentq, root
 from utils import h2so4_mole_fraction, thickness_to_volof_liquid
-from constants import comp_data, mol_H2SO4, mol_H2O, A, B, Tc, Pc, omega, kij, species_H2SO4, species_HF, species_H2O2, mol_weight_hf, mol_weight_h2o2
+from constants import (
+    comp_data, mol_H2SO4, mol_H2O, A, B, Tc, Pc, omega, kij,
+    species_H2SO4, species_HF, species_H2O2, species_CARO,
+    mol_weight_hf, mol_weight_h2o2, mol_weight_h2so5,
+)
 from activity_parameters import params
 from reaction import (
     calculate_sulfuric_equilibrium,
@@ -10,9 +14,18 @@ from reaction import (
     calculate_hf_rxn_equi,
     calculate_h2o2_equilibrium,
     calculate_h2o2_rxn_equi,
+    calculate_caro_equilibrium,
+    calculate_caro_rxn_equi,
 )
 from activity_eNRTL_and_PDH import eNRTL_activity_coefficients
 from vapour_pressure import get_psat_h2so4_extended, get_psat_water, wilsons_equation_k, rachford_rice_psi, antoine_pressure_H2O, get_psat_h20_yaws
+from gas_phase import (
+    get_psat_h2so4_que,
+    get_psat_so3_que,
+    calculate_h2so4_gas_dissociation_kp,
+    calculate_rk_pure_fugacity_coeff,
+    calculate_rk_mixture_fugacity_coeffs,
+)
 from properties import (
     calculate_partial_fugacity_coeffs,
     MW_H2O,
@@ -30,13 +43,13 @@ import matplotlib.pyplot as plt
 #########################################################################################
 # Helper: Thermodynamic Evaluation of Liquid & Vapor Fugacities (Iso-Fugacity Model)
 #########################################################################################
-def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system, model='H2SO4'):
+def _evaluate_thermo_state(
+    x_acid, x_water, y_acid, y_water, T_system, P_system, model='H2SO4', interfacial=False
+):
     """
-    Evaluates chemical speciation, eNRTL activity coefficients, liquid fugacities f_i^L,
-    and Peng-Robinson vapor fugacity coefficients phi_i^V for a given state (x, y, T, P).
-
-    Liquid fugacity uses the TRUE free-molecule mole fraction from chemical speciation:
-        f_i^L = x_{i,free} * gamma_i * P_i^{sat}(T)
+    Evaluates self-consistent chemical speciation, liquid activity coefficients
+    (eNRTL + PDH + Born + Gibbs-Duhem solvation), pure reference fugacities,
+    gas-phase SO3 dissociation (for H2SO4), and HF vapor oligomerization (for HF).
     """
     if model == 'H2SO4':
         MW_acid = MW_H2SO4
@@ -60,16 +73,17 @@ def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system,
         x_acid /= sum_x
         x_water /= sum_x
 
-    # Weight percentage of acid
     mass_acid = x_acid * MW_acid
     mass_water = x_water * MW_H2O
     total_mass = mass_acid + mass_water
     wt_percent = (mass_acid / total_mass) * 100.0 if total_mass > 0 else 0.0
 
-    # 1. Chemical Speciation Equilibrium
+    # 1. Self-Consistent Chemical Speciation Equilibrium
     if model == 'H2SO4':
         K_eq_vals = rxn_equi(A, B, T_system)
-        spec_dict = calculate_sulfuric_equilibrium(K_eq_vals, x_acid, x_water)
+        spec_dict = calculate_sulfuric_equilibrium(
+            K_eq_vals, x_acid, x_water, T_system=T_system, use_activity=True
+        )
         P_sat_acid = get_psat_h2so4_extended(T_system)
     elif model == 'HF':
         K_eq_vals = calculate_hf_rxn_equi(T_system)
@@ -85,7 +99,7 @@ def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system,
     total_moles = sum(spec_dict.values())
     x_speciation = np.array([spec_dict[s] for s in species], dtype=float) / total_moles
 
-    # 2. Liquid Activity Coefficients (eNRTL + PDH + Born)
+    # 2. Liquid Activity Coefficients (eNRTL + PDH + Born + Solvation)
     sol = eNRTL_activity_coefficients(
         species, x_speciation, T_system, P_system, params, wt_percent, model=model
     )
@@ -95,51 +109,67 @@ def _evaluate_thermo_state(x_acid, x_water, y_acid, y_water, T_system, P_system,
     gamma_H2O = float(np.exp(ln_gamma[0]))
     gamma_acid = float(np.exp(ln_gamma[1]))
 
-    # True free-molecule mole fractions in the speciated liquid phase
     x_free_H2O = float(x_speciation[0])
     x_free_acid = float(x_speciation[1])
 
-    # Liquid fugacities: f_i^L = x_{i,free} * gamma_i * P_i^{sat}(T)
-    f_L_acid = x_free_acid * gamma_acid * P_sat_acid
-    f_L_H2O = x_free_H2O * gamma_H2O * P_sat_H2O
-
-    # 3. Vapor-Phase Partial Fugacity Coefficients & HF Vapor Oligomerization
     y_sum = y_acid + y_water
     if y_sum > 0:
         y_norm = np.array([y_acid, y_water], dtype=float) / y_sum
     else:
         y_norm = np.array([0.0, 1.0], dtype=float)
 
+    # 3. Liquid Reference Fugacities & Vapor-Phase Association / Dissociation / EOS
+    f_L_SO3 = 0.0
+    f_L_H2SO4_mol = 0.0
     if model == 'HF':
-        # In the HF-H2O Redlich-Kister reference-state bridge calibrated to Munter et al. (1947)
-        # and Brosheer et al. (1947), the vapor-to-saturation fugacity ratio (phi_i^V / phi_i^sat)
-        # is absorbed into the effective liquid-phase bridge so that P_i = y_i * P = f_i^L.
-        # Simultaneously, the true Schotte (1980) / Lee & Kim (2001) vapor oligomer distribution
-        # ((HF)_1, (HF)_2, (HF)_6, (HF)_8) and compressibility factor Z_ch are computed explicitly.
-        phi_gas = np.array([1.0, 1.0])
-        vap_assoc = calculate_hf_vapor_association(T_system, P_system, y_norm[0])
+        # Explicit Schotte (1980) / Lee & Kim (2001) vapor oligomerization ((HF)_1, (HF)_2, (HF)_6, (HF)_8):
+        # f_HF^L = x_{HF,free} * gamma_HF * phi_HF^{sat}(T, P_HF^{sat}) * P_HF^{sat}(T)
+        # In open-air interfacial evaporation, y_acid is the true gas-film HF mole fraction in air+vapor.
+        phi_sat_hf = calculate_hf_vapor_association(T_system, P_sat_acid, 1.0)['phi_hf_ch']
+        f_L_acid = x_free_acid * gamma_acid * phi_sat_hf * P_sat_acid
+        f_L_H2O = x_free_H2O * gamma_H2O * P_sat_H2O
+        y_hf_gas = float(np.clip(y_acid if interfacial else y_norm[0], 0.0, 1.0))
+        vap_assoc = calculate_hf_vapor_association(T_system, P_system, y_hf_gas)
+        phi_gas = np.array([vap_assoc['phi_hf_ch'], vap_assoc['phi_h2o_ch']], dtype=float)
     elif model == 'H2O2':
-        # In the H2O2-H2O Scatchard, Kavanagh & Ticknor (1952) / Manatt & Manatt (2004)
-        # Redlich-Kister formulation, the vapor-to-saturation fugacity ratio (phi_i^V / phi_i^sat ~ 1.0)
-        # is embedded in the pure-liquid Raoult reference state so that P_i = y_i * P = f_i^L.
-        phi_gas = np.array([1.0, 1.0])
+        f_L_acid = x_free_acid * gamma_acid * P_sat_acid
+        f_L_H2O = x_free_H2O * gamma_H2O * P_sat_H2O
+        phi_gas = np.array([1.0, 1.0], dtype=float)
         vap_assoc = None
     else:
-        Tc_arr = np.array([comp_data[comp_acid]['Tc'], comp_data['H2O']['Tc']])
-        Pc_arr = np.array([comp_data[comp_acid]['Pc'], comp_data['H2O']['Pc']])
-        omega_arr = np.array([comp_data[comp_acid]['omega'], comp_data['H2O']['omega']])
+        # H2SO4-H2O-SO3 reactive vapor-liquid equilibrium (Que, Song & Chen, 2011 Eqs. 1-2 & Table 6):
+        P_sat_SO3 = get_psat_so3_que(T_system)
+        phi_sat_H2O = calculate_rk_pure_fugacity_coeff('H2O', T_system, P_sat_H2O)
+        phi_sat_acid = calculate_rk_pure_fugacity_coeff('H2SO4', T_system, P_sat_acid)
+        phi_sat_SO3 = calculate_rk_pure_fugacity_coeff('SO3', T_system, P_sat_SO3)
 
+        f_L_H2O = x_free_H2O * gamma_H2O * phi_sat_H2O * P_sat_H2O
+        f_L_H2SO4_mol = x_free_acid * gamma_acid * phi_sat_acid * P_sat_acid
+        f_L_SO3 = float(x_speciation[6]) * float(np.exp(ln_gamma[6])) * phi_sat_SO3 * P_sat_SO3
+
+        # Mixture Redlich-Kwong vapor fugacity coefficients for [H2SO4, H2O, SO3]
+        f_tot_est = max(f_L_H2SO4_mol + f_L_H2O + f_L_SO3, 1e-30)
+        y3_est = np.array([f_L_H2SO4_mol, f_L_H2O, f_L_SO3]) / f_tot_est
         try:
-            phi_gas = calculate_partial_fugacity_coeffs(
-                T_system, P_system, y_norm, Tc_arr, Pc_arr, omega_arr, kij
-            )
+            phi_rk3 = calculate_rk_mixture_fugacity_coeffs(T_system, P_system, y3_est)
         except Exception:
-            phi_gas = np.array([1.0, 1.0])
-        vap_assoc = None
+            phi_rk3 = np.ones(3, dtype=float)
+
+        # Total sulfur-bearing vapor fugacity normalized to phi_H2SO4^V so y_S = y_H2SO4 + y_SO3:
+        f_L_acid = f_L_H2SO4_mol + f_L_SO3 * (phi_rk3[0] / max(phi_rk3[2], 1e-12))
+        phi_gas = np.array([phi_rk3[0], phi_rk3[1]], dtype=float)
+        vap_assoc = {
+            'f_L_H2SO4_molecular': f_L_H2SO4_mol,
+            'f_L_SO3': f_L_SO3,
+            'phi_SO3': float(phi_rk3[2]),
+            'Kp_dissociation_Pa': calculate_h2so4_gas_dissociation_kp(T_system),
+        }
 
     return {
         'f_L_acid': f_L_acid,
         'f_L_H2O': f_L_H2O,
+        'f_L_H2SO4_molecular': f_L_H2SO4_mol if model == 'H2SO4' else f_L_acid,
+        'f_L_SO3': f_L_SO3,
         'gamma_acid': gamma_acid,
         'gamma_H2O': gamma_H2O,
         'x_free_acid': x_free_acid,
@@ -265,7 +295,7 @@ def run_vlce_flash_calculation(
 
     # Evaluate initial thermodynamic state at feed composition to seed ln(K)
     init_thermo = _evaluate_thermo_state(
-        z_feed[0], z_feed[1], y_acid_init, y_H2O_init, T_system, P_system, model=model
+        z_feed[0], z_feed[1], y_acid_init, y_H2O_init, T_system, P_system, model=model, interfacial=interfacial
     )
     K_acid_0 = max(
         init_thermo['f_L_acid'] / (max(z_feed[0], 1e-30) * init_thermo['phi_gas'][0] * P_system),
@@ -275,6 +305,21 @@ def run_vlce_flash_calculation(
         init_thermo['f_L_H2O'] / (max(z_feed[1], 1e-30) * init_thermo['phi_gas'][1] * P_system),
         1e-35,
     )
+    # Fast exact resolution when feed is subcooled liquid (sum(z_i * K_i) <= 1 => psi == 0, x == z_feed):
+    if (z_feed[0] * K_acid_0 + z_feed[1] * K_H2O_0) <= 1.0 - 1e-9:
+        y_raw_sub = np.array([K_acid_0 * z_feed[0], K_H2O_0 * z_feed[1]], dtype=float)
+        if model == 'HF':
+            # Refine vapor association phi_gas(y_HF) at fixed liquid fugacities f_L(z_feed):
+            for _ in range(6):
+                y_for_hf = y_raw_sub[0] if interfacial else (y_raw_sub[0] / max(np.sum(y_raw_sub), 1e-30))
+                vap_sub = calculate_hf_vapor_association(T_system, P_system, float(np.clip(y_for_hf, 0.0, 1.0)))
+                y_raw_sub = np.array([
+                    init_thermo['f_L_acid'] / (vap_sub['phi_hf_ch'] * P_system),
+                    init_thermo['f_L_H2O'] / (vap_sub['phi_h2o_ch'] * P_system),
+                ], dtype=float)
+        y_out = y_raw_sub if interfacial else (y_raw_sub / max(np.sum(y_raw_sub), 1e-30))
+        return z_feed.copy(), y_out, init_thermo['density']
+
     u0 = np.log(np.array([K_acid_0, K_H2O_0], dtype=float))
 
     state_cache = {'x': z_feed.copy(), 'y': np.array([y_acid_init, y_H2O_init]), 'density': init_thermo['density'], 'psi': vap_liq_frac_init}
@@ -301,8 +346,9 @@ def run_vlce_flash_calculation(
         sum_y = np.sum(y_raw)
         y_norm = y_raw / sum_y if sum_y > 0 else np.array([0.0, 1.0])
 
+        y_for_eos = y_raw if (interfacial and psi == 0.0) else y_norm
         thermo = _evaluate_thermo_state(
-            x_norm[0], x_norm[1], y_norm[0], y_norm[1], T_system, P_system, model=model
+            x_norm[0], x_norm[1], y_for_eos[0], y_for_eos[1], T_system, P_system, model=model, interfacial=(interfacial and psi == 0.0)
         )
 
         K_target_acid = max(
@@ -374,7 +420,7 @@ def solve_bubble_point_temperature(x_target, P_system, model='H2SO4', return_y=F
     if model in ('HF', 'H2O2') and x_water <= 1e-12:
         def pure_acid_err(T):
             thermo = _evaluate_thermo_state(1.0, 0.0, 1.0, 0.0, T, P_system, model=model)
-            y_a = (thermo['P_sat_acid']) / (thermo['phi_gas'][0] * P_system)
+            y_a = thermo['f_L_acid'] / (thermo['phi_gas'][0] * P_system)
             return y_a - 1.0
         try:
             T_max_pure = 460.0 if model == 'HF' else 725.0
@@ -386,17 +432,28 @@ def solve_bubble_point_temperature(x_target, P_system, model='H2SO4', return_y=F
     last_y = {'y': np.array([x_acid, x_water])}
 
     def bubble_error(T):
-        # Start with Raoult-like vapor estimate and refine with Peng-Robinson phi_gas
+        # Refine vapor composition self-consistently with EOS / vapor association / SO3 dissociation
         y_curr = last_y['y'].copy()
-        for _ in range(3):
+        for _ in range(5):
             thermo = _evaluate_thermo_state(
                 x_acid, x_water, y_curr[0], y_curr[1], T, P_system, model=model
             )
             y_real_acid = thermo['f_L_acid'] / (thermo['phi_gas'][0] * P_system)
             y_real_H2O = thermo['f_L_H2O'] / (thermo['phi_gas'][1] * P_system)
-            y_sum = y_real_acid + y_real_H2O
-            if y_sum > 0:
-                y_curr = np.array([y_real_acid, y_real_H2O]) / y_sum
+            if model == 'H2SO4' and thermo['vapor_association'] is not None:
+                va = thermo['vapor_association']
+                y_h2so4_mol = va['f_L_H2SO4_molecular'] / (thermo['phi_gas'][0] * P_system)
+                y_so3_mol = va['f_L_SO3'] / (va['phi_SO3'] * P_system)
+                # Apparent binary acid mole fraction in condensed vapor (exact stoichiometric mapping):
+                n_s_vap = y_h2so4_mol + y_so3_mol
+                n_w_vap = max(y_real_H2O - y_so3_mol, 0.0)
+                y_app_sum = n_s_vap + n_w_vap
+                if y_app_sum > 0:
+                    y_curr = np.array([n_s_vap / y_app_sum, n_w_vap / y_app_sum])
+            else:
+                y_sum = y_real_acid + y_real_H2O
+                if y_sum > 0:
+                    y_curr = np.array([y_real_acid, y_real_H2O]) / y_sum
 
         last_y['y'] = y_curr
         return (y_real_acid + y_real_H2O) - 1.0
@@ -463,6 +520,115 @@ def generate_Txy_diagram(P_system, num_x_len, model='H2SO4'):
         np.array(c_x_list),
         np.array(c_y_list),
     )
+
+
+def evaluate_caro_vle_state(
+    n_H2SO4,
+    n_H2O2,
+    n_H2O,
+    n_H2SO5=0.0,
+    T_system=298.15,
+    P_system=101325.0,
+    equilibrate_caro=True,
+):
+    """
+    Evaluates multicomponent reactive Vapor-Liquid Equilibrium (VLCE) fugacities,
+    equilibrium partial pressures [Pa], interfacial gas mole fractions, and bubble-point
+    criteria above a 12-species Caro's acid / SPM liquid mixture:
+      - Volatile vapor species: H2O(g), H2O2(g), H2SO4(g), SO3(g)
+      - Non-volatile liquid peracid species: HSO5-(aq) and strongly H-bonded H2SO5(l)
+        (Schumb, Satterfield & Wentworth 1955 ACS Monograph 128; Ullmann's Peroxo Compounds:
+        vacuum distillation of H2SO4 + H2O2 + H2O distills only H2O and H2O2 with negligible
+        Caro carryover!).
+    """
+    T = float(np.clip(T_system, 250.0, 750.0))
+    P = max(float(P_system), 100.0)
+
+    spec_dict, det = calculate_caro_equilibrium(
+        n_H2SO4,
+        n_H2O2,
+        n_H2O,
+        n_H2SO5_init=n_H2SO5,
+        T_system=T,
+        equilibrate_caro=equilibrate_caro,
+        use_activity=True,
+        return_details=True,
+    )
+    x12 = np.array([spec_dict[s] for s in species_CARO], dtype=float)
+    act = det['activity']
+    ln_g = act['ln_gamma']
+
+    P_sat_H2O = get_psat_water(T)
+    P_sat_H2O2 = get_psat_h2o2(T)
+    P_sat_H2SO4 = get_psat_h2so4_extended(T)
+    P_sat_SO3 = get_psat_so3_que(T)
+
+    phi_sat_H2O = calculate_rk_pure_fugacity_coeff('H2O', T, P_sat_H2O)
+    phi_sat_H2SO4 = calculate_rk_pure_fugacity_coeff('H2SO4', T, P_sat_H2SO4)
+    phi_sat_SO3 = calculate_rk_pure_fugacity_coeff('SO3', T, P_sat_SO3)
+
+    a_H2O = float(x12[0] * np.exp(ln_g[0]))
+    a_H2SO4 = float(x12[1] * np.exp(ln_g[1]))
+    a_H2O2 = float(x12[2] * np.exp(ln_g[2]))
+    a_SO3 = float(x12[8] * np.exp(ln_g[8]))
+
+    f_H2O = a_H2O * phi_sat_H2O * P_sat_H2O
+    f_H2O2 = a_H2O2 * P_sat_H2O2
+    f_H2SO4 = a_H2SO4 * phi_sat_H2SO4 * P_sat_H2SO4
+    f_SO3 = a_SO3 * phi_sat_SO3 * P_sat_SO3
+
+    f_sulf_sum = max(f_H2SO4 + f_H2O + f_SO3, 1e-30)
+    y3_rk = np.array([f_H2SO4, f_H2O, f_SO3]) / f_sulf_sum
+    try:
+        phi_rk3 = calculate_rk_mixture_fugacity_coeffs(T, P, y3_rk)
+    except Exception:
+        phi_rk3 = np.ones(3, dtype=float)
+
+    P_H2O_Pa = float(f_H2O / max(phi_rk3[1], 1e-12))
+    P_H2O2_Pa = float(f_H2O2)
+    P_H2SO4_Pa = float(f_H2SO4 / max(phi_rk3[0], 1e-12))
+    P_SO3_Pa = float(f_SO3 / max(phi_rk3[2], 1e-12))
+    P_total_vap_Pa = P_H2O_Pa + P_H2O2_Pa + P_H2SO4_Pa + P_SO3_Pa
+
+    y_H2O = min(P_H2O_Pa / P, 0.999)
+    y_H2O2 = min(P_H2O2_Pa / P, 0.999)
+    y_H2SO4_tot = min((P_H2SO4_Pa + P_SO3_Pa) / P, 0.999)
+
+    return {
+        'P_H2O_Pa': P_H2O_Pa,
+        'P_H2O2_Pa': P_H2O2_Pa,
+        'P_H2SO4_Pa': P_H2SO4_Pa,
+        'P_SO3_Pa': P_SO3_Pa,
+        'P_total_vap_Pa': P_total_vap_Pa,
+        'y_H2O_interface': float(y_H2O),
+        'y_H2O2_interface': float(y_H2O2),
+        'y_acid_interface': float(y_H2SO4_tot),
+        'a_H2O': a_H2O,
+        'a_H2O2': a_H2O2,
+        'a_H2SO4': a_H2SO4,
+        'density': float(act['density']),
+        'zeta_caro': float(det['zeta_caro']),
+        'speciation': spec_dict,
+        'molarity': det['molarity'],
+        'activity': act,
+    }
+
+
+def solve_caro_bubble_point_temperature(
+    n_H2SO4, n_H2O2, n_H2O, P_system=101325.0, equilibrate_caro=True
+):
+    """Solves bubble-point temperature T_bub [K] where P_H2O + P_H2O2 + P_H2SO4 + P_SO3 == P_system."""
+    def _err(T_cand):
+        st = evaluate_caro_vle_state(
+            n_H2SO4, n_H2O2, n_H2O, T_system=T_cand, P_system=P_system, equilibrate_caro=equilibrate_caro
+        )
+        return st['P_total_vap_Pa'] - P_system
+
+    T_bub = brentq(_err, 270.0, 650.0, xtol=1e-2)
+    st_bub = evaluate_caro_vle_state(
+        n_H2SO4, n_H2O2, n_H2O, T_system=T_bub, P_system=P_system, equilibrate_caro=equilibrate_caro
+    )
+    return float(T_bub), st_bub
 
 
 if __name__ == '__main__':

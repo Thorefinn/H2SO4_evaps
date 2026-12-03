@@ -3,7 +3,13 @@ from properties import calculate_h2so4_density, calculate_hf_density, calculate_
 from constants import mol_weight_h2so4, mol_weight_h2o, mol_weight_hf, mol_weight_h2o2
 
 
-def h2so4_mole_fraction(mass_percent: float, T_system: float, thickness: float = 0.00025, model: str = 'H2SO4') -> dict:
+def h2so4_mole_fraction(
+    mass_percent: float,
+    T_system: float,
+    thickness: float = 0.00025,
+    model: str = 'H2SO4',
+    diameter: float = 0.30,
+) -> dict:
     """
     Calculate mole fractions and absolute moles of acid (H2SO4, HF, or H2O2) and H2O in a solution.
 
@@ -17,6 +23,8 @@ def h2so4_mole_fraction(mass_percent: float, T_system: float, thickness: float =
         Liquid film thickness in meters (default: 0.00025 m).
     model : str, optional
         Acid model ('H2SO4', 'HF', or 'H2O2').
+    diameter : float, optional
+        Wafer/substrate diameter in meters (default: 0.30 m = 300 mm wafer).
 
     Returns:
     --------
@@ -39,7 +47,7 @@ def h2so4_mole_fraction(mass_percent: float, T_system: float, thickness: float =
     w_acid = np.clip(mass_percent / 100.0, 0.0, 1.0)
     w_h2o  = 1.0 - w_acid
 
-    volume_m3 = thickness_to_volof_liquid(thickness)
+    volume_m3 = thickness_to_volof_liquid(thickness, diameter=diameter)
     mass_sol = density_sol * volume_m3  # kg
 
     mass_acid = mass_sol * w_acid
@@ -64,29 +72,31 @@ def h2so4_mole_fraction(mass_percent: float, T_system: float, thickness: float =
         "mole_fraction_H2SO4": x_acid,
         "mole_fraction_H2O": x_h2o,
         "concentration_H2SO4_M": c_acid,
+        "concentration_H2SO4": c_acid,
         "concentration_H2O_M": c_h2o,
         "volume_m3": volume_m3,
         "density_kg_m3": density_sol
     }
 
 
-def thickness_to_volof_liquid(thickness):
-    volume = thickness * np.pi * 0.15 * 0.15 # m3
-    return volume
+def thickness_to_volof_liquid(thickness, diameter: float = 0.30):
+    """Calculate cylindrical liquid film volume V = (pi / 4) * diameter^2 * thickness [m^3]."""
+    area_wafer = 0.25 * np.pi * (float(diameter) ** 2)
+    return float(thickness) * area_wafer
 
 
-def water_mole_fraction(T_C, RH=0.4, P_total=101325):
+def water_mole_fraction(T_K, RH=0.01, P_total=101325.0):
     """
     Calculate mole fraction of water vapor and dry air in moist air.
 
     Parameters:
     -----------
-    T_C : float
-        Temperature in Celsius
+    T_K : float
+        Gas temperature in Kelvin (values < 200 are interpreted as Celsius for backwards safety).
     RH : float
-        Relative humidity (0-1)
+        Relative humidity in [0, 1] (default: 0.01 for cleanroom purge air).
     P_total : float
-        Total pressure of air [Pa] (default: 1 atm = 101325 Pa)
+        Total pressure of air [Pa] (default: 101325.0 Pa).
 
     Returns:
     --------
@@ -95,22 +105,18 @@ def water_mole_fraction(T_C, RH=0.4, P_total=101325):
     y_air : float
         Mole fraction of dry air
     """
-    # Antoine coefficients for water 
+    T_val = float(T_K)
+    temp_C = (T_val - 273.15) if T_val >= 200.0 else T_val
+
     A, B, C = 8.14019, 1810.94, 244.485
-    
-    # Saturation vapor pressure in mmHg
-    P_sat_mmHg = 10 ** (A - B / (C + (T_C-273)))  # T_C in °C
-    # Convert to Pa
-    P_sat = P_sat_mmHg * 133.322
-    
-    # Partial pressure of water vapor
-    P_H2O = RH * P_sat
-    
-    # Mole fraction
-    y_H2O = P_H2O / P_total
-    y_air = 1 - y_H2O
-    
-    return y_H2O, y_air
+    P_sat_mmHg = 10.0 ** (A - B / (C + temp_C))
+    P_sat = P_sat_mmHg * 133.322368
+
+    P_H2O = float(np.clip(RH, 0.0, 1.0)) * P_sat
+    y_H2O = min(P_H2O / max(float(P_total), 1e-6), 0.999)
+    y_air = 1.0 - y_H2O
+
+    return float(y_H2O), float(y_air)
 
 
 # reynolds number

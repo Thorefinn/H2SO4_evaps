@@ -437,13 +437,26 @@ class TestH2O2Validations(unittest.TestCase):
             vE_25.append(info_25['V_E_cm3_mol'])
             theta_0.append(info_0['contraction_pct'])
             theta_25.append(info_25['contraction_pct'])
-        axes[1, 0].plot(xp_fine, vE_0, 'b-', lw=2.2, label=r'$V^E$ at 0 °C ($\mathrm{cm^3/mol}$)')
-        axes[1, 0].plot(xp_fine, vE_25, 'r--', lw=2.2, label=r'$V^E$ at 25 °C ($\mathrm{cm^3/mol}$)')
+        axes[1, 0].plot(xp_fine, vE_0, 'b-', lw=2.2, label=r'$V^E$ Model at 0 °C ($\mathrm{cm^3/mol}$)')
+        axes[1, 0].plot(xp_fine, vE_25, 'r--', lw=2.2, label=r'$V^E$ Model at 25 °C ($\mathrm{cm^3/mol}$)')
+        # Experimental V^E markers derived directly from Easton et al. (1952) / Giguere, Knop & Falk (1958) Fig. 1:
+        wt_e = EASTON_1952_DENSITY['wt_pct']
+        xp_e = (wt_e / MW_H2O2) / ((wt_e / MW_H2O2) + ((100.0 - wt_e) / MW_H2O))
+        xw_e = 1.0 - xp_e
+        M_avg_e = xw_e * MW_H2O + xp_e * MW_H2O2
+        for t_e, col_e, mk_e, lbl_e in [
+            (0.0, 'navy', 'o', r'Exp. $V^E$ 0 °C (Easton 1952 / Giguère 1958)'),
+            (25.0, 'darkred', 's', r'Exp. $V^E$ 25 °C (Easton 1952 / Giguère 1958)'),
+        ]:
+            d_arr = EASTON_1952_DENSITY[t_e]
+            v_m_exp = M_avg_e / d_arr
+            v_id_exp = xw_e * (MW_H2O / d_arr[0]) + xp_e * (MW_H2O2 / d_arr[-1])
+            axes[1, 0].scatter(xp_e, v_m_exp - v_id_exp, color=col_e, marker=mk_e, s=34, zorder=5, label=lbl_e)
         axes[1, 0].axvline(1.0 / 3.0, color='gray', linestyle=':', lw=1.3, label=r'$x_{H_2O_2} = 1/3$ ($\mathrm{H_2O_2\cdot 2H_2O}$)')
         axes[1, 0].set_xlabel(r'Mole Fraction $x_{H_2O_2}$')
         axes[1, 0].set_ylabel(r'Excess Molar Volume $V^E$ ($\mathrm{cm^3/mol}$)')
         axes[1, 0].set_title(r'(c) Excess Molar Volume $V^E$ vs. Giguère, Knop & Falk (1958)')
-        axes[1, 0].legend(fontsize=8.5)
+        axes[1, 0].legend(fontsize=7.6)
         axes[1, 0].grid(True, alpha=0.3)
         self.assertLess(min(vE_25), -0.15, "Excess volume V^E must be negative across H2O2-H2O")
         self.assertGreater(max(theta_25), 0.95, "Percent volume contraction must exceed 0.95% at 25 C")
