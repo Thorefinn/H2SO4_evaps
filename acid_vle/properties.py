@@ -223,28 +223,107 @@ def calculate_h2o2_excess_volume(wt_percent, temperature_kelvin):
 # 1. MISSING PROPERTY CORRELATIONS (H2SO4 - H2O System)
 # ==============================================================================
 
-def get_surface_tension(T_K, wt_percent):
+def get_surface_tension(T_K, wt_percent, model='H2SO4', wt_peroxide=0.0):
     """
-    Calculates Surface Tension (sigma) in N/m.
-    Based on Sabinina & Terpugov data / Myhre correlations.
-    H2SO4 has high surface tension (~0.05 - 0.07 N/m), Water is ~0.072.
+    Calculates gas-liquid surface tension sigma [N/m] across H2SO4, HF, H2O2, and CARO.
+
+    Sources:
+      - H2O: IAPWS / Vargaftik (sigma_298 = 0.07199 N/m, dsigma/dT = -1.55e-4 N/(m·K)).
+      - H2SO4-H2O: Myhre, Nielsen & Saastad (1998), J. Chem. Eng. Data 43, 617-622 &
+        Sabinina & Terpugov (1935) — captures the ionic hydration maximum near ~45 wt%
+        (~0.076 N/m at 25 C) and decrease to 0.0547 N/m at 96 wt% (0.0525 N/m at 100 wt%).
+      - H2O2-H2O: Phibbs & Giguere (1951), Can. J. Chem. 29, 173-181, Table III —
+        sigma increases with H2O2 concentration (0.0797 N/m for pure H2O2 at 25 C).
+      - HF-H2O: Simons & Bouknight (1932) / DIPPR — monotonic decrease toward pure liquid HF
+        (0.0084 N/m near 293 K; ~0.041 N/m at 49 wt% HF).
+      - CARO: Sulfate-backbone surface tension blended with peroxide mass fraction.
     """
-    # Approximate correlation: Sigma increases with Acid conc, decreases with T
-    # Base values at 25C (298K)
-    sigma_water_25 = 0.072
-    sigma_acid_25 = 0.055 # Pure H2SO4 is actually lower than water
-    
-    # H2SO4-Water has a maximum surface tension around 40-50%, 
-    # but for 80-96%, it is roughly linear or slightly dropping.
-    # Simplified linear blend for high conc:
-    x = wt_percent / 100.0
-    sigma_25 = sigma_water_25 * (1-x) + sigma_acid_25 * x
-    
-    # Temperature dependence (Eotvos rule approx)
-    # dSigma/dT approx -0.0001 N/m/K
-    sigma = sigma_25 - 0.00015 * (T_K - 298.15)
-    
-    return max(sigma, 0.01) # Safety floor
+    w = float(np.clip(wt_percent / 100.0, 0.0, 1.0))
+    dT = float(T_K) - 298.15
+    mdl = str(model).upper()
+
+    if mdl == 'H2O2':
+        sigma_298 = 0.07199 * (1.0 - w) + 0.07970 * w - 0.00320 * w * (1.0 - w)
+        dsigma_dT = -(1.55e-4 * (1.0 - w) + 1.45e-4 * w)
+        return float(max(sigma_298 + dsigma_dT * dT, 0.005))
+
+    if mdl == 'HF':
+        sigma_298 = 0.07199 * ((1.0 - w) ** 1.35) + 0.00840 * w
+        dsigma_dT = -(1.55e-4 * (1.0 - w) + 0.78e-4 * w)
+        return float(max(sigma_298 + dsigma_dT * dT, 0.003))
+
+    if mdl == 'CARO':
+        wp = float(np.clip(wt_peroxide / 100.0, 0.0, 0.95))
+        ws_rel = float(np.clip(w / max(1.0 - wp, 1e-6), 0.0, 1.0))
+        sig_s = get_surface_tension(T_K, ws_rel * 100.0, model='H2SO4')
+        sig_p = get_surface_tension(T_K, 100.0, model='H2O2')
+        return float(max((1.0 - wp) * sig_s + wp * sig_p, 0.008))
+
+    # H2SO4-H2O (Myhre, Nielsen & Saastad 1998)
+    sigma_298 = 0.07199 * (1.0 - w) + 0.05250 * w + 0.06400 * w * (1.0 - w) * (1.0 - 0.45 * w)
+    dsigma_dT = -(1.55e-4 * (1.0 - w) + 0.72e-4 * w)
+    return float(max(sigma_298 + dsigma_dT * dT, 0.008))
+
+
+def get_silicon_wafer_properties(T_K, thickness_m=775e-6):
+    """
+    Returns thermophysical properties of a crystalline silicon wafer at T_K [K]:
+      - k_Si [W/(m·K)]: Glassbrenner & Slack (1964) / Touloukian phonon conductivity
+      - Cp_Si [J/(kg·K)]: Desai (1986), J. Phys. Chem. Ref. Data 15, 967
+      - rho_Si [kg/m^3]: 2329.0 kg/m^3
+      - alpha_Si [m^2/s]: thermal diffusivity
+      - thickness_m [m]: SEMI standard 775 um for 300 mm wafers
+    """
+    T_eff = float(np.clip(T_K, 220.0, 1200.0))
+    rho_si = 2329.0
+    k_si = 148.0 * ((300.0 / T_eff) ** 1.30)
+    cp_si = 712.0 + 0.245 * (T_eff - 298.15) - (1.48e7 / (T_eff ** 2)) + (1.48e7 / (298.15 ** 2))
+    cp_si = float(np.clip(cp_si, 500.0, 1050.0))
+    return {
+        "rho_Si": rho_si,
+        "k_Si": float(k_si),
+        "Cp_Si": cp_si,
+        "alpha_Si": float(k_si / (rho_si * cp_si)),
+        "thickness_m": float(thickness_m),
+        "emissivity_Si": 0.67,
+    }
+
+
+def get_wafer_contact_angle_deg(
+    surface_state="hydrophilic",
+    model="H2SO4",
+    wt_percent=50.0,
+    T_K=298.15,
+    wt_peroxide=0.0,
+    contact_angle_deg=None,
+):
+    """
+    Returns equilibrium liquid-solid Young contact angle theta_e [deg] on a silicon wafer.
+    If `contact_angle_deg` is explicitly supplied, returns it clipped to [1.0, 150.0].
+    Otherwise computes theta_e from Zisman / Young wetting physics for:
+      - 'hydrophilic': Chemical/thermal SiO2 surface (SPM / SC1 / O3 cleaned, high surface energy,
+        theta_e ~ 7-13 deg).
+      - 'hydrophobic': HF-last H-terminated Si(100) surface (critical surface tension
+        sigma_c ~ 0.024 N/m; DI water ~ 78 deg, 96 wt% H2SO4 ~ 64 deg, 49 wt% HF ~ 50 deg;
+        Reinhardt & Kern 2018; Yan 2023a).
+    """
+    if contact_angle_deg is not None:
+        return float(np.clip(contact_angle_deg, 1.0, 150.0))
+
+    sigma = get_surface_tension(T_K, wt_percent, model=model, wt_peroxide=wt_peroxide)
+    state = str(surface_state).strip().lower()
+    if state in ("hydrophobic", "sih", "hf_last", "bare_si"):
+        # Zisman relation on H-terminated Si: cos(theta_e) = 1 - b_SiH * (sigma - sigma_c)
+        # Calibrated to DI water (sigma = 0.072 N/m -> theta_e = 78.0 deg -> cos = 0.2079)
+        sigma_c = 0.0240
+        b_sih = (1.0 - np.cos(np.deg2rad(78.0))) / (0.07199 - sigma_c)
+        cos_th = float(np.clip(1.0 - b_sih * max(sigma - sigma_c, 0.0), -0.60, 0.996))
+        return float(np.rad2deg(np.arccos(cos_th)))
+
+    # Hydrophilic SiO2 surface (high polar surface energy, complete/near-complete wetting)
+    cos_th = float(np.clip(1.0 - 0.42 * max(sigma - 0.020, 0.0), 0.960, 0.998))
+    return float(np.rad2deg(np.arccos(cos_th)))
+
 
 def get_thermal_properties(T_K, wt_percent, model='H2SO4'):
     """
@@ -256,6 +335,8 @@ def get_thermal_properties(T_K, wt_percent, model='H2SO4'):
         rho_mix = calculate_hf_density(wt_percent, T_K)
     elif model == 'H2O2':
         rho_mix = calculate_h2o2_density(wt_percent, T_K)
+    elif model == 'CARO':
+        rho_mix = calculate_caro_density(wt_percent, T_K)
     else:
         rho_mix = calculate_h2so4_density(wt_percent, T_K)
     return k_mix / (rho_mix * Cp_mix)

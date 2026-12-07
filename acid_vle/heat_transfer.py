@@ -17,8 +17,13 @@ import numpy as np
 from properties import (
     get_gas_properties,
     get_liquid_cp,
+    get_liquid_thermal_conductivity,
+    get_liquid_viscosity,
+    get_silicon_wafer_properties,
     calculate_h2so4_density,
+    calculate_hf_density,
     calculate_h2o2_density,
+    calculate_caro_density,
     calculate_h2so4_excess_enthalpy,
 )
 from reaction import calculate_caro_equilibrium
@@ -308,3 +313,347 @@ def compute_adiabatic_spm_mixing(
         "Caro_M": float(c_caro_ad),
         "H2O2_rem_M": float(c_p_ad),
     }
+
+
+STEFAN_BOLTZMANN = 5.670374419e-8  # W / (m^2 * K^4)
+
+
+def local_gas_heat_transfer_coefficient(
+    r_m,
+    u_surf_m_s,
+    rpm,
+    diameter,
+    T_film_gas,
+    P_Pa=101325.0,
+):
+    """
+    Calculates local gas-side convective heat transfer coefficient h_G(r) [W/(m^2·K)]
+    above an axisymmetric liquid film on a spinning or stationary wafer, combining:
+      1. Stationary diffusive / natural-convection floor (Nu_0 = 8 / pi),
+      2. Sparrow & Gregg (1959) / Dorfman rotating-disk gas boundary layer,
+      3. Radial liquid-surface motion / impinging-jet gas shear boundary layer
+         (Rice, Faghri & Cetegen 2005; Staudegger et al. 2009).
+    """
+    T_fg_scalar = float(np.mean(T_film_gas))
+    h_disk = gas_heat_transfer_coefficient(rpm, diameter, T_fg_scalar, P_Pa=P_Pa, mode="spinning_wafer")
+    gas = get_gas_properties(T_fg_scalar, P_Pa)
+    r_eff = np.maximum(np.asarray(r_m, dtype=float), 1.0e-3)
+    u_eff = np.maximum(np.asarray(u_surf_m_s, dtype=float), 0.0)
+    h_adv = (
+        0.332
+        * gas["k_g"]
+        * np.sqrt(u_eff / np.maximum(gas["nu_g"] * r_eff, 1.0e-12))
+        * (gas["Pr_g"] ** (1.0 / 3.0))
+    )
+    res = np.sqrt(h_disk ** 2 + h_adv ** 2)
+    return float(res) if np.ndim(r_m) == 0 else res
+
+
+def liquid_wafer_heat_transfer_coefficient(
+    T_L,
+    wt_percent,
+    h_film_m,
+    u_r_m_s=0.0,
+    r_m=0.05,
+    model="H2SO4",
+    rho_L=None,
+):
+    """
+    Calculates local liquid-to-wafer convective/conductive heat transfer coefficient
+    h_Lw(r) [W/(m^2·K)] between bulk cup-mixing liquid temperature T_L(r) and the
+    top silicon wafer surface T_w(r) (Rice, Faghri & Cetegen 2005; Rahman & Faghri 1992):
+      - Fully developed semi-parabolic free-surface film conductance: Nu_fd = 35/11 ~ 3.182
+      - Developing thermal entry Graetz enhancement near the jet impingement zone.
+    """
+    T_eval = float(np.mean(T_L))
+    wt_eval = float(np.mean(wt_percent))
+    mdl_prop = "H2SO4" if str(model).upper() == "CARO" else model
+    k_L = get_liquid_thermal_conductivity(T_eval, wt_eval, model=mdl_prop)
+    cp_L = get_liquid_cp(T_eval, wt_eval, model=mdl_prop)
+    mu_L = get_liquid_viscosity(T_eval, wt_eval, model=mdl_prop)
+    if rho_L is None:
+        if model == "HF":
+            rho_val = calculate_hf_density(wt_eval, T_eval)
+        elif model == "H2O2":
+            rho_val = calculate_h2o2_density(wt_eval, T_eval)
+        elif str(model).upper() == "CARO":
+            rho_val = calculate_caro_density(wt_eval, T_eval)
+        else:
+            rho_val = calculate_h2so4_density(wt_eval, T_eval)
+    else:
+        rho_val = float(np.mean(rho_L))
+
+    nu_L = mu_L / max(rho_val, 100.0)
+    alpha_L = k_L / max(rho_val * cp_L, 1.0)
+    Pr_L = max(nu_L / max(alpha_L, 1.0e-12), 0.1)
+
+    h_eff = np.maximum(np.asarray(h_film_m, dtype=float), 2.0e-6)
+    u_eff = np.maximum(np.asarray(u_r_m_s, dtype=float), 0.0)
+    r_eff = np.maximum(np.asarray(r_m, dtype=float), 1.5e-3)
+
+    # Exact semi-parabolic free-surface film Nusselt number Nu_film = 35 / 11
+    h_fd = (35.0 / 11.0) * k_L / h_eff
+    # Thermal entry boundary-layer conductance near jet impingement (Rahman & Faghri 1992)
+    h_entry = 0.664 * k_L * np.sqrt(u_eff / np.maximum(nu_L * r_eff, 1.0e-12)) * (Pr_L ** (1.0 / 3.0))
+    res = np.sqrt(h_fd ** 2 + h_entry ** 2)
+    return float(res) if np.ndim(h_film_m) == 0 else res
+
+
+def wafer_backside_heat_transfer_coefficient(
+    rpm,
+    diameter,
+    T_wafer_K,
+    T_amb_bot_K=298.15,
+    P_Pa=101325.0,
+    backside_mode="free_spinning_air",
+    n2_gap_m=1.0e-3,
+    h_backside_override=None,
+):
+    """
+    Computes the non-fixed silicon wafer backside convective/gap heat transfer coefficient
+    h_bot [W/(m^2·K)] without assuming a fixed wafer temperature:
+      - 'free_spinning_air': Open pin-chuck rotating disk in ambient air (Sparrow & Gregg 1959
+        + downward horizontal plate natural-convection floor).
+      - 'n2_cushion_chuck': Bernoulli / N2-purged spin chuck with gas gap `n2_gap_m`
+        (Staudegger, Hofbaur & Kruwinus 2009: conduction + Couette shear across N2 gap).
+      - 'insulated': Adiabatic backside convection (h_bot = 0; optional radiation handled separately).
+    """
+    if h_backside_override is not None:
+        return float(max(h_backside_override, 0.0))
+
+    mode_str = str(backside_mode).strip().lower()
+    if mode_str in ("insulated", "adiabatic", "none"):
+        return 0.0
+
+    T_mean = 0.5 * (float(np.mean(T_wafer_K)) + float(T_amb_bot_K))
+    gas = get_gas_properties(T_mean, P_Pa)
+    h_rot_air = gas_heat_transfer_coefficient(rpm, diameter, T_mean, P_Pa=P_Pa, mode="spinning_wafer")
+
+    # Natural convection floor on horizontal wafer underside (McAdams correlation)
+    dT_abs = max(abs(float(np.mean(T_wafer_K)) - float(T_amb_bot_K)), 0.2)
+    L_char = max(0.25 * float(diameter), 1.0e-3)
+    alpha_g = gas["nu_g"] / max(gas["Pr_g"], 0.1)
+    Ra = (9.81 * (dT_abs / max(T_mean, 200.0)) * (L_char ** 3)) / max(gas["nu_g"] * alpha_g, 1e-14)
+    Nu_nat = 0.27 * (max(Ra, 1.0) ** 0.25)
+    h_nat = Nu_nat * gas["k_g"] / L_char
+
+    if mode_str in ("n2_cushion_chuck", "n2_gap", "bernoulli_chuck"):
+        gap = max(float(n2_gap_m), 1.0e-4)
+        h_gap_cond = gas["k_g"] / gap
+        return float(np.sqrt(h_gap_cond ** 2 + (0.35 * h_rot_air) ** 2))
+
+    return float(np.sqrt(h_rot_air ** 2 + h_nat ** 2))
+
+
+def compute_wafer_0d_temperature_rhs(
+    T_w,
+    T_L,
+    T_amb_bot_K,
+    area_m2,
+    h_Lw,
+    rpm,
+    diameter,
+    thickness_Si_m=775e-6,
+    P_Pa=101325.0,
+    backside_mode="free_spinning_air",
+    n2_gap_m=1.0e-3,
+    q_ext_bot_W_m2=0.0,
+    include_radiation=True,
+):
+    """
+    Computes transient lumped silicon wafer temperature rate dT_w/dt [K/s] when no
+    fixed temperature boundary condition is imposed on the wafer side.
+    """
+    si = get_silicon_wafer_properties(T_w, thickness_m=thickness_Si_m)
+    h_bot = wafer_backside_heat_transfer_coefficient(
+        rpm,
+        diameter,
+        T_w,
+        T_amb_bot_K=T_amb_bot_K,
+        P_Pa=P_Pa,
+        backside_mode=backside_mode,
+        n2_gap_m=n2_gap_m,
+    )
+    q_top_flux = float(h_Lw) * (float(T_L) - float(T_w))
+    q_bot_conv = h_bot * (float(T_w) - float(T_amb_bot_K))
+    q_bot_rad = (
+        si["emissivity_Si"] * STEFAN_BOLTZMANN * ((float(T_w) ** 4) - (float(T_amb_bot_K) ** 4))
+        if include_radiation
+        else 0.0
+    )
+    c_areal = max(si["rho_Si"] * si["Cp_Si"] * si["thickness_m"], 1.0)
+    return float((q_top_flux - q_bot_conv - q_bot_rad + float(q_ext_bot_W_m2)) / c_areal)
+
+
+def solve_conjugate_wafer_temperature_1d(
+    r_grid_m,
+    T_L_r,
+    h_Lw_r,
+    f_wet_r=None,
+    T_air_top_K=298.15,
+    h_G_dry_r=None,
+    rpm=10.0,
+    diameter=0.300,
+    thickness_Si_m=775e-6,
+    T_amb_bot_K=298.15,
+    P_Pa=101325.0,
+    backside_mode="free_spinning_air",
+    n2_gap_m=1.0e-3,
+    h_backside_override=None,
+    q_ext_bot_W_m2=0.0,
+    include_radiation=True,
+    T_w_prev=None,
+    dt_s=None,
+    max_iter=8,
+):
+    """
+    Solves the conservative 1D axisymmetric radial conjugate energy equation in a
+    crystalline silicon wafer of thickness `thickness_Si_m` WITHOUT any fixed wafer
+    temperature boundary condition:
+
+        rho_Si * Cp_Si(T_w) * d_Si * (dT_w / dt) =
+            (1 / r) * d/dr [ r * k_Si(T_w) * d_Si * (dT_w / dr) ]
+            + f_wet(r) * h_Lw(r) * (T_L(r) - T_w(r))
+            + (1 - f_wet(r)) * h_G,dry(r) * (T_air,top - T_w(r))
+            - h_bot(r) * (T_w(r) - T_amb,bot)
+            - eps_Si * sigma_SB * (T_w(r)^4 - T_amb,bot^4)
+            + q_ext,bot''(r)
+
+    Boundary conditions:
+      - Centerline symmetry at r = r_0: dT_w / dr = 0
+      - Outer wafer rim at r = R: -k_Si * dT_w / dr = h_rim * (T_w(R) - T_amb,bot)
+
+    Supports both steady-state (`dt_s=None`) and implicit backward-Euler time stepping
+    (`dt_s > 0` with `T_w_prev` supplied).
+    """
+    r = np.asarray(r_grid_m, dtype=float)
+    N = len(r)
+    T_L = np.asarray(T_L_r, dtype=float)
+    h_Lw = np.asarray(h_Lw_r, dtype=float)
+    f_wet = np.ones(N, dtype=float) if f_wet_r is None else np.clip(np.asarray(f_wet_r, dtype=float), 0.0, 1.0)
+    if h_G_dry_r is None:
+        h_G_dry = np.full(
+            N,
+            gas_heat_transfer_coefficient(rpm, diameter, T_air_top_K, P_Pa=P_Pa, mode="spinning_wafer"),
+            dtype=float,
+        )
+    else:
+        h_G_dry = np.broadcast_to(np.asarray(h_G_dry_r, dtype=float), (N,)).copy()
+    q_ext = np.broadcast_to(np.asarray(q_ext_bot_W_m2, dtype=float), (N,)).copy()
+
+    # Conservative annular control-volume geometry
+    r_faces = np.empty(N + 1, dtype=float)
+    r_faces[0] = 0.0
+    r_faces[1:-1] = 0.5 * (r[:-1] + r[1:])
+    r_faces[-1] = max(float(0.5 * diameter), float(r[-1]))
+    areas = np.maximum(np.pi * (r_faces[1:] ** 2 - r_faces[:-1] ** 2), 1.0e-12)
+    dr_centers = np.maximum(r[1:] - r[:-1], 1.0e-9)
+
+    T_w = T_L.copy() if T_w_prev is None else np.asarray(T_w_prev, dtype=float).copy()
+    is_transient = (dt_s is not None) and (float(dt_s) > 0.0) and (T_w_prev is not None)
+    T_prev_arr = np.asarray(T_w_prev, dtype=float) if is_transient else T_w.copy()
+
+    for _ in range(max_iter):
+        T_old_iter = T_w.copy()
+        k_si = np.array([get_silicon_wafer_properties(tk, thickness_Si_m)["k_Si"] for tk in T_w], dtype=float)
+        cp_si = np.array([get_silicon_wafer_properties(tk, thickness_Si_m)["Cp_Si"] for tk in T_w], dtype=float)
+        si0 = get_silicon_wafer_properties(float(np.mean(T_w)), thickness_Si_m)
+        rho_si = si0["rho_Si"]
+        eps_si = si0["emissivity_Si"]
+
+        h_bot_val = wafer_backside_heat_transfer_coefficient(
+            rpm,
+            diameter,
+            float(np.mean(T_w)),
+            T_amb_bot_K=T_amb_bot_K,
+            P_Pa=P_Pa,
+            backside_mode=backside_mode,
+            n2_gap_m=n2_gap_m,
+            h_backside_override=h_backside_override,
+        )
+        h_bot = np.full(N, h_bot_val, dtype=float)
+        if include_radiation:
+            h_rad = eps_si * STEFAN_BOLTZMANN * (
+                (T_w ** 2 + float(T_amb_bot_K) ** 2) * (T_w + float(T_amb_bot_K))
+            )
+        else:
+            h_rad = np.zeros(N, dtype=float)
+
+        # Harmonic interface conductances G_{k+1/2} [W/K] across internal radial cell faces
+        k_face = (2.0 * k_si[:-1] * k_si[1:]) / np.maximum(k_si[:-1] + k_si[1:], 1.0e-9)
+        G_int = 2.0 * np.pi * r_faces[1:-1] * float(thickness_Si_m) * k_face / dr_centers
+
+        # Rim convective conductance at r = R [W/K]
+        G_rim = 2.0 * np.pi * r_faces[-1] * float(thickness_Si_m) * max(h_bot_val, 5.0)
+
+        h_top_wet = f_wet * h_Lw
+        h_top_dry = (1.0 - f_wet) * h_G_dry
+        h_bot_tot = h_bot + h_rad
+
+        if is_transient:
+            c_trans = (rho_si * cp_si * float(thickness_Si_m)) / float(dt_s)
+        else:
+            c_trans = np.zeros(N, dtype=float)
+
+        # Build tridiagonal matrix A * T_w = rhs
+        lower = np.zeros(N - 1, dtype=float)
+        diag = np.zeros(N, dtype=float)
+        upper = np.zeros(N - 1, dtype=float)
+        rhs = np.zeros(N, dtype=float)
+
+        sink_coeff = areas * (c_trans + h_top_wet + h_top_dry + h_bot_tot)
+        rhs = areas * (
+            c_trans * T_prev_arr
+            + h_top_wet * T_L
+            + h_top_dry * float(T_air_top_K)
+            + h_bot_tot * float(T_amb_bot_K)
+            + q_ext
+        )
+
+        diag[:] = sink_coeff
+        diag[:-1] += G_int
+        diag[1:] += G_int
+        lower[:] = -G_int
+        upper[:] = -G_int
+
+        # Rim loss at outer radial cell k = N - 1
+        diag[-1] += G_rim
+        rhs[-1] += G_rim * float(T_amb_bot_K)
+
+        # Thomas tridiagonal algorithm
+        c_prime = np.zeros(N - 1, dtype=float)
+        d_prime = np.zeros(N, dtype=float)
+        c_prime[0] = upper[0] / diag[0]
+        d_prime[0] = rhs[0] / diag[0]
+        for i in range(1, N):
+            denom = diag[i] - lower[i - 1] * c_prime[i - 1]
+            if i < N - 1:
+                c_prime[i] = upper[i] / denom
+            d_prime[i] = (rhs[i] - lower[i - 1] * d_prime[i - 1]) / denom
+
+        T_new = np.empty(N, dtype=float)
+        T_new[-1] = d_prime[-1]
+        for i in range(N - 2, -1, -1):
+            T_new[i] = d_prime[i] - c_prime[i] * T_new[i + 1]
+
+        T_w = np.clip(T_new, 240.0, 850.0)
+        if float(np.max(np.abs(T_w - T_old_iter))) < 1.0e-7:
+            break
+
+    # Final local heat fluxes [W/m^2]
+    q_liq_to_wafer_flux = f_wet * h_Lw * (T_L - T_w)
+    q_dry_to_wafer_flux = (1.0 - f_wet) * h_G_dry * (float(T_air_top_K) - T_w)
+    q_bot_flux = (h_bot + h_rad) * (T_w - float(T_amb_bot_K)) - q_ext
+
+    return {
+        "T_wafer_K": T_w,
+        "T_wafer_C": T_w - 273.15,
+        "k_Si_W_m_K": k_si,
+        "h_bot_W_m2_K": h_bot + h_rad,
+        "q_liq_to_wafer_W_m2": q_liq_to_wafer_flux,
+        "q_top_net_W_m2": q_liq_to_wafer_flux + q_dry_to_wafer_flux,
+        "q_bot_loss_W_m2": q_bot_flux,
+        "Q_liq_to_wafer_W": float(np.sum(areas * q_liq_to_wafer_flux)),
+        "Q_bot_loss_W": float(np.sum(areas * q_bot_flux)),
+    }
+
