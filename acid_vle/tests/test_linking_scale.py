@@ -7,8 +7,10 @@ from matplotlib.colors import LogNorm
 # Ensure parent package directory (acid_vle) is on sys.path
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 PARENT_DIR = os.path.dirname(CURRENT_DIR)
-if PARENT_DIR not in sys.path:
-    sys.path.insert(0, PARENT_DIR)
+THERMO_PY_SRC = os.path.join(PARENT_DIR, "thermo", "python", "src")
+for _p in (THERMO_PY_SRC, PARENT_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 MEDIA_DIR = os.path.join(PARENT_DIR, "media")
 os.makedirs(MEDIA_DIR, exist_ok=True)
@@ -34,7 +36,7 @@ def validate_thickness_effect():
             P_system=101325.0,
             diameter=0.3,
             mass_frac_required=96.0,
-            dt=2.0,
+            dt=0.5,
             rpm=rpm_fixed,
             model="H2SO4",
             solver_method="BDF",

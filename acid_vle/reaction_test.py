@@ -6,8 +6,10 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
+_THERMO_PY_SRC = os.path.join(_HERE, "thermo", "python", "src")
+for _p in (_THERMO_PY_SRC, _HERE):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from reaction import calculate_hf_rxn_equi, calculate_hf_equilibrium
 

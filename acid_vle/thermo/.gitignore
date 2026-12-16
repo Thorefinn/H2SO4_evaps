@@ -1,0 +1,17 @@
+# Ignore bytecode and future CMake / pybind11 build artifacts inside acid_vle/thermo/
+__pycache__/
+*.py[cod]
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+Makefile
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.pyd

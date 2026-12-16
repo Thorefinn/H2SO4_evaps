@@ -35,8 +35,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if PROJECT_DIR not in sys.path:
-    sys.path.insert(0, PROJECT_DIR)
+THERMO_PY_SRC = os.path.join(PROJECT_DIR, "thermo", "python", "src")
+for _p in (THERMO_PY_SRC, PROJECT_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 MEDIA_DIR = os.path.join(PROJECT_DIR, "media")
 os.makedirs(MEDIA_DIR, exist_ok=True)
@@ -49,6 +51,7 @@ from properties import (
 from heat_transfer import solve_conjugate_wafer_temperature_1d
 from mass_transfer import compute_radial_dispersion_and_damkohler
 from linking_scale import (
+    DEFAULT_N_RADIAL,
     IPATOVA_VM,
     classify_ipatova_fixed_point,
     ipatova_2021_simplified_static_jump,
@@ -57,6 +60,9 @@ from linking_scale import (
     solve_wafer_1d_hydrodynamics,
     solve_wafer_1d1d_linking_scale,
 )
+
+# Unified radial discretization imported from linking_scale.DEFAULT_N_RADIAL
+N_RADIAL = DEFAULT_N_RADIAL
 
 
 class TestWaferDispenseValidations(unittest.TestCase):
@@ -176,7 +182,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
             model="H2SO4",
             surface_state="hydrophilic",
             prewetted=False,
-            n_radial=45,
+            n_radial=N_RADIAL,
         )
         phobic_dry = solve_wafer_1d1d_linking_scale(
             Q_in_m3_s=Q_nom,
@@ -186,7 +192,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
             model="H2SO4",
             surface_state="hydrophobic",
             prewetted=False,
-            n_radial=45,
+            n_radial=N_RADIAL,
         )
         phobic_prewet = solve_wafer_1d1d_linking_scale(
             Q_in_m3_s=Q_nom,
@@ -196,7 +202,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
             model="H2SO4",
             surface_state="hydrophobic",
             prewetted=True,
-            n_radial=45,
+            n_radial=N_RADIAL,
         )
 
         self.assertTrue(philic["converged"])
@@ -224,7 +230,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
             model="H2O2",
             surface_state="hydrophilic",
             q_ext_bot_W_m2=800.0,
-            n_radial=45,
+            n_radial=N_RADIAL,
         )
         self.assertEqual(captive["Q_out_m3_s"], 0.0)
         self.assertGreater(captive["evaporated_mass_fraction"], 0.90)
@@ -236,7 +242,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
         """
         # 1. Exact global steady-state wafer energy conservation in 1D tridiagonal solver:
         #    Q_top_net_W == Q_bot_loss_W + Q_rim_loss_W -> within < 2% (rim loss is small)
-        r_test = np.linspace(0.002, 0.150, 60)
+        r_test = np.linspace(0.002, 0.150, N_RADIAL)
         T_L_test = 360.0 - 15.0 * (r_test / 0.150) ** 2
         h_Lw_test = np.full_like(r_test, 2500.0)
         conj = solve_conjugate_wafer_temperature_1d(
@@ -287,7 +293,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
                 T_inlet_K=Tin,
                 model=mdl,
                 surface_state="hydrophilic",
-                n_radial=40,
+                n_radial=N_RADIAL,
             )
             self.assertTrue(out["converged"], msg=f"1D1D failed to converge for {mdl}")
             self.assertTrue(np.all(out["D_r_eff_m2_s"] >= out["D_L_m2_s"]))
@@ -339,7 +345,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
                 mu_L=9.98e-4,
                 sigma_L=0.072,
                 rim_height_m=0.00265,
-                n_radial=140,
+                n_radial=N_RADIAL,
             )
             ax.plot(
                 res_o["r_m"] / 0.0508,
@@ -397,7 +403,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
             rpm_b = om_val * 60.0 / (2.0 * np.pi)
             rb = solve_wafer_1d_hydrodynamics(
                 Q_in_m3_s=30.0e-6, rpm=rpm_b, diameter=0.320, inlet_type="top_jet",
-                nozzle_diameter_m=0.005, rho_L=1000.0, mu_L=1.3e-3, sigma_L=0.072, n_radial=140,
+                nozzle_diameter_m=0.005, rho_L=1000.0, mu_L=1.3e-3, sigma_L=0.072, n_radial=N_RADIAL,
             )
             mask_b = rb["r_m"] >= 0.015
             ax.plot(rb["r_m"][mask_b] * 100.0, rb["u_r_m_s"][mask_b] * 100.0, color=col_b, lw=2.0,
@@ -451,15 +457,15 @@ class TestWaferDispenseValidations(unittest.TestCase):
         Q_10 = 150.0e-6 / 60.0  # 150 mL/min
         s_phil = solve_wafer_1d1d_linking_scale(
             Q_in_m3_s=Q_10, rpm=10.0, wt_inlet=75.0, T_inlet_K=353.15,
-            model="H2SO4", surface_state="hydrophilic", prewetted=False, n_radial=60,
+            model="H2SO4", surface_state="hydrophilic", prewetted=False, n_radial=N_RADIAL,
         )
         s_phob_dry = solve_wafer_1d1d_linking_scale(
             Q_in_m3_s=Q_10, rpm=10.0, wt_inlet=75.0, T_inlet_K=353.15,
-            model="H2SO4", surface_state="hydrophobic", prewetted=False, n_radial=60,
+            model="H2SO4", surface_state="hydrophobic", prewetted=False, n_radial=N_RADIAL,
         )
         s_phob_pre = solve_wafer_1d1d_linking_scale(
             Q_in_m3_s=Q_10, rpm=10.0, wt_inlet=75.0, T_inlet_K=353.15,
-            model="H2SO4", surface_state="hydrophobic", prewetted=True, n_radial=60,
+            model="H2SO4", surface_state="hydrophobic", prewetted=True, n_radial=N_RADIAL,
         )
 
         fig2, axes2 = plt.subplots(2, 3, figsize=(16.0, 9.8))
@@ -488,7 +494,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
             sq = solve_wafer_1d_hydrodynamics(
                 Q_in_m3_s=(q_mlm * 1e-6) / 60.0, rpm=10.0, diameter=0.300,
                 rho_L=1620.0, mu_L=4.5e-3, sigma_L=0.062, surface_state="hydrophobic",
-                prewetted=False, model="H2SO4", wt_percent=75.0, T_L_K=353.15, n_radial=70,
+                prewetted=False, model="H2SO4", wt_percent=75.0, T_L_K=353.15, n_radial=N_RADIAL,
             )
             rt_mm = sq["r_tear_m"] * 1e3 if sq["r_tear_m"] else 150.0
             ax.plot(sq["r_m"] * 1e3, sq["f_wet"] * 100.0, color=col_q, lw=1.9,
@@ -508,11 +514,11 @@ class TestWaferDispenseValidations(unittest.TestCase):
         for qm in Q_in_sweep_mlm:
             o1 = solve_wafer_1d1d_linking_scale(
                 Q_in_m3_s=(qm * 1e-6) / 60.0, rpm=10.0, wt_inlet=30.0, T_inlet_K=343.15,
-                model="H2O2", surface_state="hydrophilic", q_ext_bot_W_m2=400.0, n_radial=35,
+                model="H2O2", surface_state="hydrophilic", q_ext_bot_W_m2=400.0, n_radial=N_RADIAL,
             )
             o2 = solve_wafer_1d1d_linking_scale(
                 Q_in_m3_s=(qm * 1e-6) / 60.0, rpm=10.0, wt_inlet=30.0, T_inlet_K=343.15,
-                model="H2O2", surface_state="hydrophobic", prewetted=False, q_ext_bot_W_m2=400.0, n_radial=35,
+                model="H2O2", surface_state="hydrophobic", prewetted=False, q_ext_bot_W_m2=400.0, n_radial=N_RADIAL,
             )
             Q_out_phil_hot.append(o1["Q_out_mL_min"])
             Q_out_phob_dry_hot.append(o2["Q_out_mL_min"])
@@ -593,11 +599,11 @@ class TestWaferDispenseValidations(unittest.TestCase):
         for rv in rpm_list:
             rpm_results_phil[rv] = solve_wafer_1d1d_linking_scale(
                 Q_in_m3_s=Q_rpm_test, rpm=rv, wt_inlet=49.0, T_inlet_K=298.15,
-                model="HF", surface_state="hydrophilic", n_radial=50,
+                model="HF", surface_state="hydrophilic", n_radial=N_RADIAL,
             )
             rpm_results_phob[rv] = solve_wafer_1d1d_linking_scale(
                 Q_in_m3_s=Q_rpm_test, rpm=rv, wt_inlet=49.0, T_inlet_K=298.15,
-                model="HF", surface_state="hydrophobic", prewetted=True, n_radial=50,
+                model="HF", surface_state="hydrophobic", prewetted=True, n_radial=N_RADIAL,
             )
 
         fig3, axes3 = plt.subplots(2, 3, figsize=(16.0, 9.8))
@@ -683,7 +689,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
         ]:
             ob = solve_wafer_1d1d_linking_scale(
                 Q_in_m3_s=150.0e-6 / 60.0, rpm=300.0, wt_inlet=85.0, T_inlet_K=393.15,
-                model="H2SO4", wafer_backside_mode=bmode, n_radial=45,
+                model="H2SO4", wafer_backside_mode=bmode, n_radial=N_RADIAL,
             )
             ax.plot(ob["r_mm"], ob["T_wafer_C"], color=col_m, lw=2.2, label=f"$T_{{\\mathrm{{Si}}}}(r)$: {lbl_m}")
             ax.plot(ob["r_mm"], ob["T_L_C"], color=col_m, lw=1.3, ls=":")
@@ -704,19 +710,19 @@ class TestWaferDispenseValidations(unittest.TestCase):
         # =====================================================================
         Q_chem = 200.0e-6 / 60.0  # 200 mL/min
         c_h2so4 = solve_wafer_1d1d_linking_scale(
-            Q_in_m3_s=Q_chem, rpm=10.0, wt_inlet=85.0, T_inlet_K=363.15, model="H2SO4", n_radial=50
+            Q_in_m3_s=Q_chem, rpm=10.0, wt_inlet=85.0, T_inlet_K=363.15, model="H2SO4", n_radial=N_RADIAL
         )
         c_hf = solve_wafer_1d1d_linking_scale(
-            Q_in_m3_s=Q_chem, rpm=10.0, wt_inlet=49.0, T_inlet_K=298.15, model="HF", n_radial=50
+            Q_in_m3_s=Q_chem, rpm=10.0, wt_inlet=49.0, T_inlet_K=298.15, model="HF", n_radial=N_RADIAL
         )
         c_h2o2 = solve_wafer_1d1d_linking_scale(
-            Q_in_m3_s=Q_chem, rpm=10.0, wt_inlet=30.0, T_inlet_K=343.15, model="H2O2", n_radial=50
+            Q_in_m3_s=Q_chem, rpm=10.0, wt_inlet=30.0, T_inlet_K=343.15, model="H2O2", n_radial=N_RADIAL
         )
         c_caro_10 = solve_wafer_1d1d_linking_scale(
-            Q_in_m3_s=Q_chem, rpm=10.0, wt_inlet=96.0, T_inlet_K=298.15, model="CARO", spm_vol_ratio=(4.0, 1.0), n_radial=50
+            Q_in_m3_s=Q_chem, rpm=10.0, wt_inlet=96.0, T_inlet_K=298.15, model="CARO", spm_vol_ratio=(4.0, 1.0), n_radial=N_RADIAL
         )
         c_caro_300 = solve_wafer_1d1d_linking_scale(
-            Q_in_m3_s=Q_chem, rpm=300.0, wt_inlet=96.0, T_inlet_K=298.15, model="CARO", spm_vol_ratio=(4.0, 1.0), n_radial=50
+            Q_in_m3_s=Q_chem, rpm=300.0, wt_inlet=96.0, T_inlet_K=298.15, model="CARO", spm_vol_ratio=(4.0, 1.0), n_radial=N_RADIAL
         )
 
         fig4, axes4 = plt.subplots(2, 3, figsize=(16.0, 9.8))
@@ -958,7 +964,7 @@ class TestWaferDispenseValidations(unittest.TestCase):
 
         # Verify Ipatova diagnostics are populated on coupled 1D1D wafer solver
         res_1d1d_ip = solve_wafer_1d1d_linking_scale(
-            Q_in_m3_s=150.0e-6 / 60.0, rpm=10.0, wt_inlet=75.0, T_inlet_K=353.15, model="H2SO4", n_radial=35
+            Q_in_m3_s=150.0e-6 / 60.0, rpm=10.0, wt_inlet=75.0, T_inlet_K=353.15, model="H2SO4", n_radial=N_RADIAL
         )
         self.assertIn("ipatova_regime", res_1d1d_ip)
         self.assertGreater(res_1d1d_ip["Gamma_kapitza"], 10.0)

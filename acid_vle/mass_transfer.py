@@ -1,4 +1,11 @@
+import os
+import sys
 import numpy as np
+
+_THERMO_PY_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "thermo", "python", "src")
+if _THERMO_PY_SRC not in sys.path:
+    sys.path.insert(0, _THERMO_PY_SRC)
+
 from constants import comp_data
 from utils import water_mole_fraction, reynolds_number_radial, scmidt_number
 from properties import (

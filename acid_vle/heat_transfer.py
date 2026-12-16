@@ -13,7 +13,21 @@ Implements:
    and exothermic H2O2 liquid-phase decomposition heat release.
 """
 
+import os
+import sys
 import numpy as np
+
+_ACID_VLE_DIR = os.path.dirname(os.path.abspath(__file__))
+_THERMO_PY_SRC = os.path.join(_ACID_VLE_DIR, "thermo", "python", "src")
+for _p in (_THERMO_PY_SRC, _ACID_VLE_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+try:
+    from acid_vle.thermo.backend import resolve_backend
+except ImportError:
+    from thermo.backend import resolve_backend
+
 from properties import (
     get_gas_properties,
     get_liquid_cp,
@@ -147,6 +161,7 @@ def compute_caro_thermal_sources(
     dn_water_entrained_mol_s=0.0,
     dn_h2so4_entrained_mol_s=0.0,
     wt_entrained_source=96.0,
+    backend="auto",
 ):
     """
     Computes total exothermic/endothermic chemical + differential-dilution heat release
@@ -163,7 +178,9 @@ def compute_caro_thermal_sources(
       5. Entrainment / mixing of concentrated H2SO4 and aqueous H2O2/water releases exact
          Zeleznik differential enthalpy of dilution.
     """
-    zel_zone = calculate_h2so4_excess_enthalpy(wt_h2so4_backbone, T_K=T_L, input_is_wt=True)
+    b_mode, cpp_mod = resolve_backend(backend)
+    _he_fn = cpp_mod.calculate_h2so4_excess_enthalpy if b_mode == "cpp" else calculate_h2so4_excess_enthalpy
+    zel_zone = _he_fn(wt_h2so4_backbone, T_K=T_L, input_is_wt=True)
     H2_E_zone = zel_zone["H_H2O_E_J_mol"]      # negative in H2SO4 (e.g. -31 kJ/mol at 95 wt%)
     H1_E_zone = zel_zone["H_H2SO4_E_J_mol"]    # negative in dilute/mid H2SO4
 
@@ -176,7 +193,7 @@ def compute_caro_thermal_sources(
     q_cross = float(r_cross_mol_s + r_BE_mol_s) * (-DH_CROSS_DECOMP_J_MOL + q_hyd_per_mol_w)
 
     # Differential mixing heat from fresh H2SO4/H2O entraining from a source of wt_entrained_source into wt_zone
-    zel_src = calculate_h2so4_excess_enthalpy(wt_entrained_source, T_K=T_L, input_is_wt=True)
+    zel_src = _he_fn(wt_entrained_source, T_K=T_L, input_is_wt=True)
     q_mix_entrain = (
         float(dn_h2so4_entrained_mol_s) * (zel_src["H_H2SO4_E_J_mol"] - H1_E_zone)
         + float(dn_water_entrained_mol_s) * (zel_src["H_H2O_E_J_mol"] - H2_E_zone)
@@ -204,6 +221,7 @@ def compute_adiabatic_spm_mixing(
     T_init_K=293.15,
     include_caro_equilibrium=True,
     decomposition_fraction=0.0,
+    backend="auto",
 ):
     """
     Solves the exact adiabatic enthalpy balance when `vol_h2so4_ratio` volumes of aqueous H2SO4
@@ -216,12 +234,18 @@ def compute_adiabatic_spm_mixing(
     """
     from scipy.optimize import brentq
 
+    b_mode, cpp_mod = resolve_backend(backend)
+    _rho_s_fn = cpp_mod.calculate_h2so4_density if b_mode == "cpp" else calculate_h2so4_density
+    _rho_p_fn = cpp_mod.calculate_h2o2_density if b_mode == "cpp" else calculate_h2o2_density
+    _he_fn = cpp_mod.calculate_h2so4_excess_enthalpy if b_mode == "cpp" else calculate_h2so4_excess_enthalpy
+    _caro_eq_fn = cpp_mod.calculate_caro_equilibrium if b_mode == "cpp" else calculate_caro_equilibrium
+
     v_s = max(float(vol_h2so4_ratio), 1e-9)
     v_p = max(float(vol_h2o2_ratio), 0.0)
     T0 = float(T_init_K)
 
-    rho_s0 = calculate_h2so4_density(wt_h2so4, T0) * 1e-3  # g/mL
-    rho_p0 = calculate_h2o2_density(wt_h2o2, T0) * 1e-3    # g/mL
+    rho_s0 = _rho_s_fn(wt_h2so4, T0) * 1e-3  # g/mL
+    rho_p0 = _rho_p_fn(wt_h2o2, T0) * 1e-3    # g/mL
 
     m_s_sol_g = v_s * rho_s0
     m_p_sol_g = v_p * rho_p0
@@ -249,7 +273,7 @@ def compute_adiabatic_spm_mixing(
         }
 
     # Initial excess enthalpy of feed streams at T0 [J]
-    zel_init = calculate_h2so4_excess_enthalpy(wt_h2so4, T_K=T0, input_is_wt=True)
+    zel_init = _he_fn(wt_h2so4, T_K=T0, input_is_wt=True)
     H_E_init_s = (n_s_in + n_w_from_s) * zel_init["H_E_J_mol"]
     xp_feed = n_p_in / max(n_p_in + n_w_from_p, 1e-30)
     xw_feed = 1.0 - xp_feed
@@ -264,7 +288,7 @@ def compute_adiabatic_spm_mixing(
         n_w_eff = n_w_in + n_p_dec
 
         if include_caro_equilibrium and n_p_avail > 1e-15:
-            _, det = calculate_caro_equilibrium(
+            _, det = _caro_eq_fn(
                 n_s_in, n_p_avail, n_w_eff, T_system=T_cand, equilibrate_caro=True, return_details=True
             )
             zeta = det["zeta_caro"]
@@ -282,7 +306,7 @@ def compute_adiabatic_spm_mixing(
         n_s_tot = n_s_in
         n_solv_equiv_w = n_w_eff + 0.62 * (n_p_avail - n_caro) + n_caro
         x1_final = n_s_tot / max(n_s_tot + n_solv_equiv_w, 1e-30)
-        zel_fin_T0 = calculate_h2so4_excess_enthalpy(x1_final, T_K=T0, input_is_wt=False)
+        zel_fin_T0 = _he_fn(x1_final, T_K=T0, input_is_wt=False)
         H_E_final_T0 = (n_s_tot + n_solv_equiv_w) * zel_fin_T0["H_E_J_mol"]
 
         # Isothermal heat released at T0 [J]:
@@ -292,7 +316,7 @@ def compute_adiabatic_spm_mixing(
         # Sensible enthalpy required to heat product mixture from T0 to T_cand [J]:
         wt_backbone_fin = (n_s_in * 98.079 / max(m_tot_kg * 1e3, 1e-30)) * 100.0
         T_mid = 0.5 * (T0 + T_cand)
-        cp_s_mix = calculate_h2so4_excess_enthalpy(wt_backbone_fin, T_K=T_mid, input_is_wt=True)["Cp_J_kg_K"]
+        cp_s_mix = _he_fn(wt_backbone_fin, T_K=T_mid, input_is_wt=True)["Cp_J_kg_K"]
         # Blend slight higher Cp of residual H2O2/water mass fraction
         w_p_tot = (n_p_avail * 34.0147) / max(m_tot_kg * 1e3, 1e-30)
         cp_eff = (1.0 - w_p_tot) * cp_s_mix + w_p_tot * 2680.0

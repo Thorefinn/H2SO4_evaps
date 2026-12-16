@@ -113,10 +113,18 @@ def convert_markdown_to_html_body(md_text: str) -> str:
     # 6. Add GitHub-compatible heading IDs so all internal TOC links work in PDF
     seen_slugs: dict[str, int] = {}
 
+    def _expand_math_for_slug(s: str) -> str:
+        def _repl(m: re.Match[str]) -> str:
+            expr = inline_math_store[int(m.group(1))]
+            expr = re.sub(r"\\text\{([^{}]*)\}", r"\1", expr)
+            return expr.replace("\\", "").replace("{", "").replace("}", "").replace("_", "")
+
+        return re.sub(r"MATHINLINETOKEN(\d{5})END", _repl, s)
+
     def _add_heading_id(match: re.Match[str]) -> str:
         level = match.group(1)
         inner = match.group(2)
-        base_slug = slugify_github(inner)
+        base_slug = slugify_github(_expand_math_for_slug(inner))
         count = seen_slugs.get(base_slug, 0)
         seen_slugs[base_slug] = count + 1
         final_slug = base_slug if count == 0 else f"{base_slug}-{count}"

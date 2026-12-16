@@ -8,8 +8,10 @@ from scipy.interpolate import interp1d
 # Ensure parent package directory (acid_vle) is on sys.path
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 PARENT_DIR = os.path.dirname(CURRENT_DIR)
-if PARENT_DIR not in sys.path:
-    sys.path.insert(0, PARENT_DIR)
+THERMO_PY_SRC = os.path.join(PARENT_DIR, "thermo", "python", "src")
+for _p in (THERMO_PY_SRC, PARENT_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 MEDIA_DIR = os.path.join(PARENT_DIR, "media")
 os.makedirs(MEDIA_DIR, exist_ok=True)

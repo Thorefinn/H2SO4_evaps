@@ -27,8 +27,10 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-if ROOT_DIR not in sys.path:
-    sys.path.insert(0, ROOT_DIR)
+THERMO_PY_SRC = os.path.join(ROOT_DIR, 'thermo', 'python', 'src')
+for _p in (THERMO_PY_SRC, ROOT_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from constants import species_HF
 from activity_parameters import params, hf_rk_params

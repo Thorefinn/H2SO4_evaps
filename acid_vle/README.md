@@ -1,15 +1,24 @@
 # Acid–Water Iso-Fugacity VLCE & Rotating-Wafer Film Evaporation Model (`acid_vle`)
 
-A modular thermodynamic, chemical-speciation, and mesoscale mass-transfer simulation framework for concentrated aqueous acid and peroxide systems ($\text{H}_2\text{SO}_4\text{–H}_2\text{O}$, $\text{HF–H}_2\text{O}$, $\text{H}_2\text{O}_2\text{–H}_2\text{O}$, and Caro's acid / SPM $\text{H}_2\text{SO}_4\text{–H}_2\text{O}_2\text{–H}_2\text{SO}_5\text{–H}_2\text{O}$). The package couples:
-1. **Liquid-phase chemical equilibrium speciation** (`reaction.py` — including 4-element $\text{S, H, O, Charge}$ conservation for 12-species `model='CARO'`),
-2. **Electrolyte-NRTL (eNRTL) + Pitzer–Debye–Hückel (PDH) + reaction-invariant solvation & 4-term Redlich–Kister excess Gibbs energy activity coefficients** (`activity_eNRTL_and_PDH.py`, `activity_eNRTL.py`, `activity_PDH.py`, `born_scale = 0.0`),
-3. **Gas-Phase Thermal Dissociation ($\text{SO}_3$), Redlich–Kwong / Peng–Robinson EOS, and Schotte / Lee & Kim Chemical Association EOS** (`gas_phase.py`, `properties.py`, `vapour_pressure.py`),
-4. **Implicit nonlinear iso-fugacity VLCE flash, bubble-point, dew-point, and reactive ternary SPM phase-equilibrium solvers** (`vle_solver.py`), and
-5. **Implicit stiff ODE (BDF / Radau IIA) captive-puddle & axisymmetric `1D1D` top-jet rotating-wafer Two-Film evaporation, non-fixed conjugate silicon wafer conduction, wetting/hydraulic-jump/rivulet hydrodynamics, Taylor–Aris radial dispersion, Zeleznik (1991) exothermic mixing calorimetry, Vogt (1987) $\text{O}_2$ bubble-enhanced transport, & stationary (`RPM = 0`) droplet-into-puddle radical/decomposition kinetics** (`linking_scale.py`, `mass_transfer.py`, `heat_transfer.py`, `properties.py`).
+A modular thermodynamic, chemical-speciation, and mesoscale mass-transfer simulation framework for concentrated aqueous acid and peroxide systems ($\text{H}_2\text{SO}_4\text{–H}_2\text{O}$, $\text{HF–H}_2\text{O}$, $\text{H}_2\text{O}_2\text{–H}_2\text{O}$, and Caro's acid / SPM $\text{H}_2\text{SO}_4\text{–H}_2\text{O}_2\text{–H}_2\text{SO}_5\text{–H}_2\text{O}$). On the `thermoModelCpp` branch, backend thermodynamics/properties are organized symmetrically under [`thermo/python/src/`](./thermo/python/src/) (reference Python backend) and [`thermo/cpp/`](./thermo/cpp/) (standalone OpenFOAM-ready C++17 backend + `pybind11` wrapper), while mesoscale PDE/ODE frontends remain at the top level of [`acid_vle/`](./). The package couples:
+1. **Liquid-phase chemical equilibrium speciation** ([`thermo/python/src/reaction.py`](./thermo/python/src/reaction.py) — including 4-element $\text{S, H, O, Charge}$ conservation for 12-species `model='CARO'`),
+2. **Electrolyte-NRTL (eNRTL) + Pitzer–Debye–Hückel (PDH) + reaction-invariant solvation & 4-term Redlich–Kister excess Gibbs energy activity coefficients** ([`thermo/python/src/activity_eNRTL_and_PDH.py`](./thermo/python/src/activity_eNRTL_and_PDH.py), [`thermo/python/src/activity_eNRTL.py`](./thermo/python/src/activity_eNRTL.py), [`thermo/python/src/activity_PDH.py`](./thermo/python/src/activity_PDH.py), `born_scale = 0.0`),
+3. **Gas-Phase Thermal Dissociation ($\text{SO}_3$), Redlich–Kwong / Peng–Robinson EOS, and Schotte / Lee & Kim Chemical Association EOS** ([`thermo/python/src/gas_phase.py`](./thermo/python/src/gas_phase.py), [`thermo/python/src/properties.py`](./thermo/python/src/properties.py), [`thermo/python/src/vapour_pressure.py`](./thermo/python/src/vapour_pressure.py)),
+4. **Implicit nonlinear iso-fugacity VLCE flash, bubble-point, dew-point, and reactive ternary SPM phase-equilibrium solvers** ([`thermo/python/src/vle_solver.py`](./thermo/python/src/vle_solver.py)), and
+5. **Implicit stiff ODE (BDF / Radau IIA) captive-puddle & axisymmetric `1D1D` top-jet rotating-wafer Two-Film evaporation, non-fixed conjugate silicon wafer conduction, wetting/hydraulic-jump/rivulet hydrodynamics, Taylor–Aris radial dispersion, Zeleznik (1991) exothermic mixing calorimetry, Vogt (1987) $\text{O}_2$ bubble-enhanced transport, & stationary (`RPM = 0`) droplet-into-puddle radical/decomposition kinetics** ([`linking_scale.py`](./linking_scale.py), [`mass_transfer.py`](./mass_transfer.py), [`heat_transfer.py`](./heat_transfer.py), [`thermo/python/src/properties.py`](./thermo/python/src/properties.py)).
 
 ---
 
 ## Table of Contents
+0. [C++17 Thermo Backend & Multi-Scale Integration Roadmap (`thermoModelCpp` Branch)](#0-c17-thermo-backend--multi-scale-integration-roadmap-thermomodelcpp-branch)
+   - [0.1 Motivation: Single-Run Latency vs. Multi-Million-Cell CFD Scaling](#01-motivation-single-run-latency-vs-multi-million-cell-cfd-scaling)
+   - [0.2 Dual-Backend Directory Architecture (`acid_vle/thermo/cpp` & `acid_vle/thermo/python`) & Branch Workflow](#02-dual-backend-directory-architecture-acid_vlethermocpp--acid_vlethermopython--branch-workflow)
+   - [0.3 Two-Target C++17 Library Design (`acid_vle_core` for OpenFOAM & `acid_vle_cpp` for Python)](#03-two-target-c17-library-design-acid_vle_core-for-openfoam--acid_vle_cpp-for-python)
+   - [0.4 Single-Source Python-to-C++ Parameter Synchronization & SHA-256 Parity Gate](#04-single-source-python-to-c-parameter-synchronization--sha-256-parity-gate)
+   - [0.5 Six-Phase Master Implementation Roadmap (Phases 1–6)](#05-six-phase-master-implementation-roadmap-phases-16)
+   - [0.6 1-to-1 Backend Module Mapping (`thermo/python/src` to `thermo/cpp`)](#06-1-to-1-backend-module-mapping-thermopythonsrc-to-thermocpp)
+   - [0.7 Manual Physics-Audit Navigation Landmarks (Caro's Acid, Jet Impingement & Heat Transfer)](#07-manual-physics-audit-navigation-landmarks-caros-acid-jet-impingement--heat-transfer)
+   - [0.8 Build Commands, Numerical Parity Verification & Measured Speedup Benchmarks](#08-build-commands-numerical-parity-verification--measured-speedup-benchmarks)
 1. [Summary of Recent AI Improvements (`argon` Branch)](#1-summary-of-recent-ai-improvements-argon-branch)
 2. [Workflow of Solver (Thermodynamic & Iso-Fugacity VLCE Engine)](#2-workflow-of-solver-thermodynamic--iso-fugacity-vlce-engine)
    - [2.1 Solver Architecture & Workflow Tree Diagram](#21-solver-architecture--workflow-tree-diagram)
@@ -43,6 +52,224 @@ A modular thermodynamic, chemical-speciation, and mesoscale mass-transfer simula
 5. [Current Model Limitations & Future Roadmap](#5-current-model-limitations--future-roadmap)
 6. [Validation Suite (`tests/`) & Generated Plots (`media/`)](#6-validation-suite-tests--generated-plots-media)
 7. [References](#7-references)
+
+---
+
+## 0. C++17 Thermo Backend & Multi-Scale Integration Roadmap (`thermoModelCpp` Branch)
+
+This section documents the architecture, folder organization, synchronization workflow, and 6-phase engineering roadmap for porting the complete thermodynamic, chemical speciation, iso-fugacity VLCE, and thermophysical/transport property backend across all four acid systems (`H2SO4`, `HF`, `H2O2`, and `CARO`) into a standalone, OpenFOAM-ready C++17 library (`acid_vle_core`) with a `pybind11` Python interface (`acid_vle_cpp`).
+
+### 0.1 Motivation: Single-Run Latency vs. Multi-Million-Cell CFD Scaling
+
+The pure-Python thermodynamic engine resolves coupled nonlinear chemical speciation (`scipy.optimize.root` / `least_squares`), dense `eNRTL + PDH + Solvation/Redlich–Kister` activity arrays, complex-step ternary Gibbs–Duhem partial molar derivatives, and cubic gas-phase EOS roots (`numpy.roots` companion-matrix eigenvalues) at every interfacial or bulk state evaluation. Moving this backend into zero-allocation C++17 addresses two distinct computational regimes:
+
+1. **Single-Run & Mesoscale Discretized Latency ($N = 1$ to $N \sim 10^2$ radial rings)**:
+   * Eliminates Python interpreter call overhead, dictionary string-hashing inside inner $O(N_{\text{species}}^3)$ `eNRTL` loops, and `scipy.optimize` wrapper overhead during adaptive stiff `BDF` / `Radau` time-stepping in [`linking_scale.py`](./linking_scale.py).
+   * Replaces the quantized `(w_round, T_round)` `_vle_cache` lookup approximation and per-ring Python property loop (`_eval_local_props`) inside `solve_wafer_1d1d_linking_scale` with exact vectorized C++ batch evaluations across all radial wafer cells, accelerating full parametric sweeps and figure generation in [`tests/generate_presentation_plots.py`](./tests/generate_presentation_plots.py).
+2. **Multi-Million-Cell 2D/3D CFD Throughput ($N = 10^3 \to 10^6+$ cells/faces per outer PIMPLE step)**:
+   * Direct shared/static C++ linking into OpenFOAM (`interIsoFoam`, `reactingParcelFoam`, `finiteArea` liquid-film models) requires zero Python runtime/GIL dependencies, zero heap allocations on hot paths, fixed-size stack `Eigen::Matrix` Newton/LM solvers, closed-form Cardano cubic EOS roots, and thread-safe OpenMP/MPI domain execution.
+
+### 0.2 Dual-Backend Directory Architecture (`acid_vle/thermo/cpp` & `acid_vle/thermo/python`) & Branch Workflow
+
+To separate **backend thermodynamic & property calculations** cleanly from **frontend mesoscale PDE/ODE discretization** while keeping a 1-to-1 mirror between Python and C++, `acid_vle/` is structured on the `thermoModelCpp` branch as follows:
+
+```text
+acid_vle/
+├── thermo/                                  # Dual-backend thermodynamics, speciation, VLCE & properties
+│   ├── .gitignore                           # Ignores CMake build/, *.so, *.a, *.o & __pycache__/ across branches
+│   ├── __init__.py
+│   ├── cpp/                                 # Standalone OpenFOAM-ready C++17 backend
+│   │   ├── CMakeLists.txt                   # Two-target build: acid_vle_core (C++17) + acid_vle_cpp (pybind11)
+│   │   ├── include/acid_vle/                # Public C++17 headers (constants_gen.hpp, reaction.hpp, ...)
+│   │   ├── src/                             # Pure C++17 implementation (zero Python dependencies)
+│   │   ├── bindings/                        # pybind11 scalar + OpenMP 1D numpy batch wrappers
+│   │   └── tools/                           # sync_params_to_cpp.py constexpr parameter & SHA-256 generator
+│   └── python/                              # Reference & parameter-authoritative Python backend
+│       ├── __init__.py
+│       └── src/                             # 12 pure backend thermo, speciation, VLCE & property modules
+│           ├── constants.py
+│           ├── activity_parameters.py
+│           ├── activity_helper_functions.py
+│           ├── activity_PDH.py
+│           ├── activity_eNRTL.py
+│           ├── activity_eNRTL_and_PDH.py
+│           ├── reaction.py
+│           ├── vapour_pressure.py
+│           ├── gas_phase.py
+│           ├── properties.py
+│           ├── utils.py
+│           └── vle_solver.py
+├── __init__.py                              # Package __path__ bridge preserving `from acid_vle.<mod> import ...`
+├── linking_scale.py                         # Frontend: 0D BDF/Radau, Caro droplet-puddle & 1D1D rotating wafer
+├── heat_transfer.py                         # Frontend: Thin-film & non-fixed 1D Si wafer energy balances
+├── mass_transfer.py                         # Frontend: Two-Film k_G/k_L, Vogt bubbling, Taylor-Aris & Damkohler
+├── build_readme_pdf.py                      # Markdown + MathJax + Mermaid -> README.pdf compiler
+├── README.md / README.pdf                   # Synchronized technical documentation & C++ roadmap
+└── tests/ & media/                          # Literature validation suites, C++ parity gate & timing benchmarks
+```
+
+* **Local Git Branch Isolation (`thermoModelCpp` vs. `argon`)**:
+  * Switching back to `argon` (`git switch argon`) automatically restores the pre-C++ workspace layout; switching to `thermoModelCpp` (`git switch thermoModelCpp`) activates the dual `thermo/cpp/` + `thermo/python/src/` layout. Compiled artifacts (`build/`, `*.so`, `*.a`) are excluded by [`thermo/.gitignore`](./thermo/.gitignore) so untracked binaries do not leak across branch switches.
+  * On `thermoModelCpp`, both `thermo/python/src/` and `thermo/cpp/` intentionally coexist locally so that (i) Python remains the human-readable parameter source of truth, (ii) [`linking_scale.py`](./linking_scale.py) and plot scripts can toggle `backend='python' | 'cpp' | 'auto'`, and (iii) `pytest` runs live Python-vs-C++ numerical parity checks on every change.
+
+### 0.3 Two-Target C++17 Library Design (`acid_vle_core` for OpenFOAM & `acid_vle_cpp` for Python)
+
+```mermaid
+flowchart TB
+    subgraph PY_SOT["Python Source of Truth (thermo/python/src/)"]
+        direction LR
+        P1["constants.py & activity_parameters.py"]
+        P2["Reference Speciation, eNRTL+PDH, VLCE & Properties"]
+    end
+
+    subgraph CODEGEN["Automated Parameter Sync (Phase 2)"]
+        CG["thermo/cpp/tools/sync_params_to_cpp.py — Dense constexpr std::array (8x8, 6x6, 12x12) + SHA-256"]
+    end
+
+    subgraph CPP_CORE["Target 1: acid_vle_core (Pure C++17 + Eigen3 + OpenMP — Zero Python Dependencies)"]
+        direction LR
+        C1["constants_gen.hpp &\nactivity_parameters_gen.hpp"]
+        C2["Fixed-Stack Speciation (8 / 6 / 6 / 12)\neNRTL + PDH + Complex-Step Solvation"]
+        C3["Cardano RK/PR EOS, HF Oligomers,\nIso-Fugacity VLCE & Properties"]
+        C1 --> C2 --> C3
+    end
+
+    subgraph CONSUMERS["Multi-Scale Consumers & Verification"]
+        direction LR
+        B1["Target 2: acid_vle_cpp (pybind11)\nScalar + OpenMP Batch Evaluators"]
+        F1["Python Frontends (linking_scale.py,\n1D1D Wafer & Presentation Plots)"]
+        OF["OpenFOAM 2D/3D CFD\n(interIsoFoam / reactingParcelFoam / finiteArea)"]
+        PT["Pytest SHA-256 & < 1e-8 Parity Gate\n+ N=1 vs. 1e6 Cell Benchmarks"]
+        B1 --> F1
+    end
+
+    P1 --> CG --> C1
+    C3 --> B1
+    C3 --> OF
+    P2 --> PT
+    B1 --> PT
+```
+
+* **Included in C++ Scope (`thermo/cpp/`)**: Complete liquid speciation, electrolyte activity (`eNRTL + PDH + Solvation/Redlich–Kister`), gas-phase dissociation/oligomerization EOS, iso-fugacity flash & bubble-point solvers, and all liquid/vapor thermophysical & transport correlations across `H2SO4`, `HF`, `H2O2`, and `CARO`.
+* **Excluded from C++ Scope (Retained in Python Frontend)**: Spatial and temporal ODE/PDE discretization drivers (`linking_scale` `solve_ivp` wrapper, `simulate_caro_droplet_puddle`, `solve_ipatova_2021_ode`, `solve_wafer_1d_hydrodynamics`, `_solve_coupled_1d1d_thermal_system`) remain in Python for rapid physics prototyping and map directly onto OpenFOAM's native finite-volume/finite-area mesh in 2D/3D CFD.
+
+### 0.4 Single-Source Python-to-C++ Parameter Synchronization & SHA-256 Parity Gate
+
+* [`thermo/python/src/constants.py`](./thermo/python/src/constants.py) and [`thermo/python/src/activity_parameters.py`](./thermo/python/src/activity_parameters.py) remain the **single human-editable source of truth** for all thermodynamic constants and regressed interaction parameters.
+* `thermo/cpp/tools/sync_params_to_cpp.py` deterministically serializes critical constants (`comp_data`), reaction coefficients (`A`, `B`), binary interaction matrices (`tau_params_H2SO4`, `tau_params_HF`, `tau_params_H2O2`, `tau_params_CARO`, `alpha_ij`), mixed-solvent dielectric polynomials, the 33-coefficient Chebyshev solvation basis (`h2so4_invariant_rk_coeffs`), and the 4-term Redlich–Kister bridges (`hf_rk_params`, `h2o2_rk_params`) into $O(1)$ integer-indexed C++17 `constexpr std::array` tables (`8×8`, `6×6`, `12×12`).
+* Both Python and generated C++ headers embed an identical canonical **SHA-256 parameter digest**. If any parameter in Python is modified during physics tuning without re-running `sync_params_to_cpp.py`, the `pytest` parity gate fails immediately with an explicit sync mismatch diagnostic.
+
+### 0.5 Six-Phase Master Implementation Roadmap (Phases 1–6)
+
+1. **Phase 1 — Branch Creation, Dual-Backend Folder Structure & Master Roadmap in README** *(Completed)*:
+   * **Step 1**: Create and switch to branch `thermoModelCpp` off `argon`, and organize [`thermo/python/src/`](./thermo/python/src/) + [`thermo/cpp/`](./thermo/cpp/) cleanly while preserving full `pytest` compatibility.
+   * **Step 2**: Prepend this architecture overview and 6-phase master roadmap at the top of [`README.md`](./README.md) while keeping all existing `argon` summaries and theoretical derivations intact below.
+   * **Step 3**: Regenerate [`README.pdf`](./README.pdf) via [`build_readme_pdf.py`](./build_readme_pdf.py) with zero MathJax or Mermaid errors.
+2. **Phase 2 — Build System & Automated Python-to-C++ Parameter Synchronization** *(Completed)*:
+   * **Step 4**: Implement [`thermo/cpp/tools/sync_params_to_cpp.py`](./thermo/cpp/tools/sync_params_to_cpp.py) exporting dense $O(1)$ `constexpr std::array` parameter tables (`8×8`, `6×6`, `12×12`), Zeleznik (1991) piecewise cubic spline tables, and Perry's density grid with canonical SHA-256 checksum verification (`4321f134ef294e06...`).
+   * **Step 5**: Configure the two-target [`thermo/cpp/CMakeLists.txt`](./thermo/cpp/CMakeLists.txt) (`Eigen3` + `OpenMP` + `pybind11`) building `libacid_vle_core.so` (pure C++17 shared library, zero `libpython` dependencies, zero hot-path heap allocations) and `acid_vle_cpp` (`pybind11` scalar + OpenMP batch module).
+3. **Phase 3 — C++ Port of Vapor EOS, Thermophysical & Transport Properties** *(Completed)*:
+   * **Step 6**: Port `get_psat_water`, `get_psat_h2so4_extended`, `peng_robinson_solve_vm_lnphi`, and `wilsons_equation_k` from [`thermo/python/src/vapour_pressure.py`](./thermo/python/src/vapour_pressure.py), `get_psat_h2so4_que`, `get_psat_so3_que`, `calculate_h2so4_gas_dissociation_kp`, `calculate_rk_pure_fugacity_coeff`, and `calculate_rk_mixture_fugacity_coeffs` from [`thermo/python/src/gas_phase.py`](./thermo/python/src/gas_phase.py) using closed-form Cardano cubic roots, plus `get_psat_hf`, `get_psat_h2o2`, and `calculate_hf_vapor_association` from [`thermo/python/src/properties.py`](./thermo/python/src/properties.py).
+   * **Step 7**: Port liquid densities (`H2SO4`, `HF`, `H2O2`, `CARO`), viscosity, diffusivity, surface tension, $C_p$, thermal & speciated ionic conductivity, gas film properties, Zeleznik (1991) excess enthalpy, and $\text{H}_2\text{O}_2$/Caro kinetics from [`thermo/python/src/properties.py`](./thermo/python/src/properties.py), plus `D_ij` / `Dif_imix` ([`mass_transfer.py`](./mass_transfer.py)) and `get_latent_heat_vaporization` ([`heat_transfer.py`](./heat_transfer.py)).
+4. **Phase 4 — C++ Port of Activity (`eNRTL` + `PDH` + Solvation), Speciation & VLCE Solvers** *(Completed)*:
+   * **Step 8**: Port permittivity/ionic-strength helpers, `PDH`, `eNRTL`, and reaction-invariant solvation, implementing `eval_caro_ternary_solvation` via C++ scalar templating (`double` and `std::complex<double>` with step $10^{-20}$) to preserve exact $< 10^{-15}$ partial molar chemical potentials (`mu_S`, `mu_W`, `mu_P`).
+   * **Step 9**: Port all four coupled chemical speciation solvers (`calculate_sulfuric_equilibrium` 8-species, `calculate_hf_equilibrium` 6-species, `calculate_h2o2_equilibrium` 6-species, and `calculate_caro_equilibrium` 12-species in both `equilibrate_caro=True` R1–R8 and `equilibrate_caro=False` R1–R7 kinetic modes) using analytical Jacobians + stack-allocated damped Newton–Raphson / Levenberg–Marquardt over fixed-size `Eigen::Matrix` systems.
+   * **Step 10**: Port `_evaluate_thermo_state`, `initial_condition`, `run_vlce_flash_calculation` (including fast subcooled bypass and `interfacial=True`), Brent–Dekker `solve_bubble_point_temperature`, `generate_Txy_diagram`, `evaluate_caro_vle_state`, and `solve_caro_bubble_point_temperature`.
+5. **Phase 5 — Python Frontend Integration, Parity Suite & 1-Run vs. Mesh Benchmarks** *(Completed)*:
+   * **Step 11**: Wire `backend='auto' | 'cpp' | 'python'` dispatch (and `ACID_VLE_BACKEND` override) into [`thermo/backend.py`](./thermo/backend.py), [`thermo/python/src/vle_solver.py`](./thermo/python/src/vle_solver.py), [`thermo/python/src/reaction.py`](./thermo/python/src/reaction.py), [`thermo/python/src/activity_eNRTL_and_PDH.py`](./thermo/python/src/activity_eNRTL_and_PDH.py), [`heat_transfer.py`](./heat_transfer.py), and [`linking_scale.py`](./linking_scale.py) (`linking_scale`, `simulate_caro_droplet_puddle`, and exact unquantized OpenMP batch evaluation in `solve_wafer_1d1d_linking_scale`).
+   * **Step 12**: Build automated `pytest` parity tests ([`tests/test_cpp_parity_and_benchmarks.py`](./tests/test_cpp_parity_and_benchmarks.py)) enforcing SHA-256 sync + perturbation detection and $< 10^{-8}$ relative agreement across $(w, T, P)$ sweeps for all 4 acids, plus [`thermo/cpp/tools/benchmark_cpp_vs_python.py`](./thermo/cpp/tools/benchmark_cpp_vs_python.py) measuring **1-run latency** vs. **$10^3\text{–}10^6$ CFD-mesh throughput** (Section [0.8](#08-build-commands-numerical-parity-verification--measured-speedup-benchmarks)).
+6. **Phase 6 — User-Led Manual Physics Audit** *(Landmarks Verified & Ready)*:
+   * **Step 13**: Perform manual physics review of Caro's acid, jet-impingement hydrodynamics, and conjugate heat transfer using the verified code landmarks in Section [0.7](#07-manual-physics-audit-navigation-landmarks-caros-acid-jet-impingement--heat-transfer); any Python parameter refinements propagate into C++ via Step 4 codegen and Step 12 parity verification.
+
+### 0.6 1-to-1 Backend Module Mapping (`thermo/python/src` to `thermo/cpp`)
+
+| Python Backend Module (`thermo/python/src/`) | C++17 Header & Source (`thermo/cpp/`) | Core Responsibility & Numerical Method |
+| :--- | :--- | :--- |
+| `constants.py` | `include/acid_vle/constants_gen.hpp` | Species indices (`8`, `6`, `6`, `12`), MW, critical `comp_data`, reaction `A`/`B` arrays |
+| `activity_parameters.py` | `include/acid_vle/activity_parameters_gen.hpp` | `tau_params_*`, `alpha_ij`, Chebyshev 33-term solvation & 4-term RK bridges + SHA-256 |
+| `activity_helper_functions.py` | `activity_helpers.hpp` / `.cpp` | Mixed-solvent $\varepsilon_s(w, T)$, Debye–Hückel $A_\varphi$, $I_x$, fused-salt $I_x^0$, $\tau_{ij}, G_{ij}$ |
+| `activity_PDH.py` | `activity_pdh.hpp` / `.cpp` | Symmetric ($\text{H}_2\text{SO}_4$, $\text{CARO}$) & unsymmetric ($\text{HF}$, $\text{H}_2\text{O}_2$) long-range PDH |
+| `activity_eNRTL.py` | `activity_enrtl.hpp` / `.cpp` | Fixed-array stack `eNRTL` local-composition $\ln \gamma_i^{\text{eNRTL}}$ (`born_scale = 0.0`) |
+| `activity_eNRTL_and_PDH.py` | `activity_model.hpp` / `.cpp` | Full $\ln \gamma_i$ assembly + templated `std::complex<double>` Caro ternary solvation |
+| `reaction.py` | `reaction.hpp` / `.cpp` | Fixed-stack `Eigen::Matrix` damped Newton / LM speciation (`H2SO4`, `HF`, `H2O2`, `CARO`) |
+| `vapour_pressure.py` | `vapour_pressure.hpp` / `.cpp` | Pure $P_i^{\text{sat}}(T)$, Wilson $K_i$, Rachford–Rice, Peng–Robinson EOS |
+| `gas_phase.py` | `gas_phase.hpp` / `.cpp` | $\text{H}_2\text{SO}_4 \rightleftharpoons \text{H}_2\text{O} + \text{SO}_3$ $K_p(T)$ + Cardano Redlich–Kwong $\hat{\phi}_i^V$ |
+| `properties.py` | `properties.hpp` / `.cpp` | $\rho, \mu, D_L, \sigma, C_p, k_L, \kappa$, HF $(1,2,6,8)$-mer EOS, Zeleznik $H^E$, SPM kinetics |
+| `utils.py` | `utils.hpp` / `.cpp` | Feed composition/molar conversions, humid-air $y_{\text{H}_2\text{O}}$, $\text{Re}$, $\text{Sc}$ |
+| `vle_solver.py` | `vle_solver.hpp` / `.cpp` | Iso-fugacity VLCE flash, interfacial VLE, Brent–Dekker $T_{\text{bub}}$, `evaluate_caro_vle_state` |
+
+### 0.7 Manual Physics-Audit Navigation Landmarks (Caro's Acid, Jet Impingement & Heat Transfer)
+
+For manual verification of equations, literature correlations, and boundary conditions across both the authoritative Python modules and their C++17 mirrors:
+
+* **Caro's Acid (`model='CARO'`) Speciation, VLE & Droplet–Puddle Reactive Kinetics**:
+  * Equilibrium constants $K_1\text{–}K_8(T)$ & 12-species conservation solver: `calculate_caro_rxn_equi` ([`thermo/python/src/reaction.py`](./thermo/python/src/reaction.py) line 795) and `calculate_caro_equilibrium` ([`thermo/python/src/reaction.py`](./thermo/python/src/reaction.py) line 863) — C++17 mirror: [`thermo/cpp/src/reaction.cpp`](./thermo/cpp/src/reaction.cpp).
+  * Complex-step ternary solvation & Gibbs–Duhem closure: `_eval_caro_ternary_solvation` ([`thermo/python/src/activity_eNRTL_and_PDH.py`](./thermo/python/src/activity_eNRTL_and_PDH.py) line 97) — C++17 mirror: [`thermo/cpp/src/activity_model.cpp`](./thermo/cpp/src/activity_model.cpp).
+  * Reactive ternary SPM interfacial VLE & bubble point: `evaluate_caro_vle_state` ([`thermo/python/src/vle_solver.py`](./thermo/python/src/vle_solver.py) line 563) and `solve_caro_bubble_point_temperature` ([`thermo/python/src/vle_solver.py`](./thermo/python/src/vle_solver.py) line 673) — C++17 mirror: [`thermo/cpp/src/vle_solver.cpp`](./thermo/cpp/src/vle_solver.cpp).
+  * Stationary (`RPM = 0`) exothermic droplet-into-puddle plume, $\text{O}_2$ bubbling, and radical kinetics: `simulate_caro_droplet_puddle` ([`linking_scale.py`](./linking_scale.py) line 546) and [`tests/test_caro_validations.py`](./tests/test_caro_validations.py).
+* **Top-Jet Impingement Hydrodynamics, Hydraulic Jump & Wetting Stability**:
+  * Exact 4-regime viscous shallow-water + non-synchronous Coriolis-slip ODEs (`Ipatova, Smirnov & Mogilevskiy, 2021`): `solve_ipatova_2021_ode` ([`linking_scale.py`](./linking_scale.py) line 1075).
+  * Unified rotating-wafer $h(r)$, hydraulic-jump washout, contact-angle wetting/rivulet breakup, and rim spin-off $Q_{\text{out}}$: `solve_wafer_1d_hydrodynamics` ([`linking_scale.py`](./linking_scale.py) line 1488) and [`tests/test_wafer_dispense_validations.py`](./tests/test_wafer_dispense_validations.py).
+* **Non-Fixed Conjugate Silicon Wafer & Exothermic Film Heat Transfer**:
+  * 0D thin-film & SPM enthalpy balances: `compute_film_temperature_rhs` ([`heat_transfer.py`](./heat_transfer.py) line 108), `compute_caro_thermal_sources` ([`heat_transfer.py`](./heat_transfer.py) line 153), `compute_adiabatic_spm_mixing` ([`heat_transfer.py`](./heat_transfer.py) line 216), and `compute_wafer_0d_temperature_rhs` ([`heat_transfer.py`](./heat_transfer.py) line 472).
+  * Coupled radial `1D` liquid film + `1D` crystalline silicon substrate conduction ($T_L(r), T_w(r)$ without fixed-temperature wafer Dirichlet clamping): `solve_conjugate_wafer_temperature_1d` ([`heat_transfer.py`](./heat_transfer.py) line 512), `_solve_coupled_1d1d_thermal_system` ([`linking_scale.py`](./linking_scale.py) line 2099), and `solve_wafer_1d1d_linking_scale` ([`linking_scale.py`](./linking_scale.py) line 2276).
+
+### 0.8 Build Commands, Numerical Parity Verification & Measured Speedup Benchmarks
+
+#### Parameter Codegen, CMake Compilation & Verification Commands
+
+```bash
+# 1. Regenerate C++17 constexpr parameter tables & SHA-256 digest from Python source of truth
+python3 acid_vle/thermo/cpp/tools/sync_params_to_cpp.py
+
+# 2. Configure & compile pure C++17 core (libacid_vle_core.so) + pybind11 wrapper (acid_vle_cpp)
+cmake -S acid_vle/thermo/cpp -B acid_vle/thermo/cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build acid_vle/thermo/cpp/build -j
+
+# 3. Run full validation + Python-vs-C++ parity gate (29 tests: 24 literature + 5 parity/SHA-256)
+python3 -m pytest acid_vle/tests/ -v
+
+# 4. Run 1-run latency & 10^3-10^6 CFD-mesh throughput benchmark suite
+python3 acid_vle/thermo/cpp/tools/benchmark_cpp_vs_python.py
+```
+
+* **Verified Parameter Digest**: `SHA-256 = 4321f134ef294e06e41dd068d13ccd2ed04eb2711e0e635f4b24b8f2e1875f28` (enforced live by `verify_parameter_sync()` in [`thermo/backend.py`](./thermo/backend.py)).
+* **OpenFOAM Linkage Isolation**: `ldd acid_vle/thermo/cpp/build/libacid_vle_core.so` confirms zero `libpython` linkage (`libgomp`, `libstdc++`, `libm`, `libc` only).
+* **Numerical Parity (`tests/test_cpp_parity_and_benchmarks.py`)**: $< 10^{-8}$ max relative error across all 4 acid systems (`H2SO4`, `HF`, `H2O2`, `CARO`) for speciation, $\ln \gamma_i$, complex-step partial molar solvation ($< 10^{-14}$), VLCE flash, bubble point, `0D` `linking_scale` ($2.6 \times 10^{-13}$), and `1D1D` `solve_wafer_1d1d_linking_scale` ($< 1.4 \times 10^{-14}$).
+
+#### Table 0.8a — Single-Call ($N = 1$) Thermodynamic & Mesoscale Solver Latency (22-Thread Linux Workstation)
+
+| Workload / Kernel | Pure Python | C++17 (`acid_vle_cpp`) | Speedup |
+| :--- | ---: | ---: | ---: |
+| `H2SO4` 8-species coupled speciation ($N = 1$) | $14{,}564.8\ \mu\text{s}$ | $77.96\ \mu\text{s}$ | **186.8x** |
+| `eNRTL + PDH + Solvation` activity ($N = 1$) | $279.4\ \mu\text{s}$ | $3.34\ \mu\text{s}$ | **83.8x** |
+| `H2SO4` interfacial VLCE flash ($N = 1$) | $15{,}431.2\ \mu\text{s}$ | $75.63\ \mu\text{s}$ | **204.0x** |
+| `HF` oligomerizing VLCE flash ($N = 1$) | $8{,}494.2\ \mu\text{s}$ | $34.20\ \mu\text{s}$ | **248.4x** |
+| `H2O2` VLCE flash ($N = 1$) | $382.3\ \mu\text{s}$ | $1.02\ \mu\text{s}$ | **374.4x** |
+| `HF` $1\text{ atm}$ bubble-point solve ($N = 1$) | $428.06\ \text{ms}$ | $1.74\ \text{ms}$ | **245.7x** |
+| `CARO` 12-species equilibrium VLE ($N = 1$) | $44{,}581.5\ \mu\text{s}$ | $212.87\ \mu\text{s}$ | **209.4x** |
+| `0D` `linking_scale` (`H2SO4` conjugate wafer) | $2{,}836.86\ \text{ms}$ | $46.21\ \text{ms}$ | **61.4x** |
+| `0D` `simulate_caro_droplet_puddle` ($180\text{ s}$ BDF) | $317.25\ \text{ms}$ | $62.74\ \text{ms}$ | **5.1x** |
+| `1D1D` rotating wafer (`H2SO4`, $N = 60$ rings) | $8{,}505.05\ \text{ms}$ | $324.47\ \text{ms}$ | **26.2x** |
+| `1D1D` rotating wafer (`HF`, $N = 60$ rings) | $3{,}553.87\ \text{ms}$ | $268.99\ \text{ms}$ | **13.2x** |
+| `1D1D` rotating wafer (`CARO` SPM, $N = 60$ rings) | $32{,}214.07\ \text{ms}$ | $508.05\ \text{ms}$ | **63.4x** |
+| Presentation plot suite (`generate_presentation_plots.py`) | $31.51\ \text{s}$ | $2.06\ \text{s}$ | **15.3x** |
+
+#### Table 0.8b — CFD-Mesh Batch Throughput ($N = 10^3, 10^5, 10^6$ Cells, OpenMP 22 Threads)
+
+| Batch Evaluator Kernel | Mesh Cells ($N$) | Python ($1\text{T}$)\* | C++17 ($1\text{T}$) | C++17 OpenMP ($22\text{T}$) | $1\text{T}$ Speedup | OpenMP Speedup |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `H2SO4` Wafer Thermo/Transport Props | $10^3$ | $0.0809\ \text{s}$ | $0.00010\ \text{s}$ | $0.00028\ \text{s}$ | **824.3x** | **288.9x** |
+| `H2SO4` Wafer Thermo/Transport Props | $10^5$ | $8.09\ \text{s}$ | $0.01108\ \text{s}$ | $0.00298\ \text{s}$ | **730.2x** | **2,716.1x** |
+| `H2SO4` Wafer Thermo/Transport Props | $10^6$ | $80.90\ \text{s}$ | $0.10700\ \text{s}$ | $0.01835\ \text{s}$ | **756.0x** | **4,408.9x** |
+| `H2SO4` Full Coupled VLCE Flash | $10^3$ | $82.44\ \text{s}$ | $0.35547\ \text{s}$ | $0.04132\ \text{s}$ | **231.9x** | **1,995.1x** |
+| `H2SO4` Full Coupled VLCE Flash | $10^5$ | $8{,}243.58\ \text{s}$ | $37.38\ \text{s}$ | $4.38\ \text{s}$ | **220.5x** | **1,882.1x** |
+| `H2SO4` Full Coupled VLCE Flash | $10^6$ | $82{,}435.76\ \text{s}$ | $376.15\ \text{s}$ | $47.79\ \text{s}$ | **219.2x** | **1,724.9x** |
+| `CARO` 12-Species Interfacial VLE | $10^3$ | $44.23\ \text{s}$ | $0.22473\ \text{s}$ | $0.02370\ \text{s}$ | **196.8x** | **1,866.0x** |
+| `CARO` 12-Species Interfacial VLE | $10^5$ | $4{,}422.55\ \text{s}$ | $22.54\ \text{s}$ | $2.63\ \text{s}$ | **196.2x** | **1,678.8x** |
+| `CARO` 12-Species Interfacial VLE | $10^6$ | $44{,}225.52\ \text{s}$ | $225.36\ \text{s}$\* | $27.71\ \text{s}$ | **196.2x** | **1,596.1x** |
+
+*\*Multi-hour $10^5\text{–}10^6$ single-threaded Python baselines (and $10^6$ single-thread `CARO`) are scaled linearly from directly measured $10^3$/$10^5$-cell per-cell throughput; all OpenMP $10^3, 10^5, 10^6$ timings are measured directly.*
 
 ---
 

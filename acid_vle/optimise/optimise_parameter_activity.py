@@ -1,5 +1,16 @@
+import os
+import sys
 import numpy as np
 from scipy.optimize import minimize
+
+_OPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_ACID_VLE_DIR = os.path.dirname(_OPT_DIR)
+_REPO_ROOT = os.path.dirname(_ACID_VLE_DIR)
+_THERMO_PY_SRC = os.path.join(_ACID_VLE_DIR, "thermo", "python", "src")
+for _p in (_OPT_DIR, _THERMO_PY_SRC, _ACID_VLE_DIR, _REPO_ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from activity_helper_functions import tau_ij, G_ij, ionic_strength, calculate_fused_salt_I0x
 from activity_PDH import ln_gamma_PDH_molecular, ln_gamma_PDH_ionic
 from activity_eNRTL_and_PDH import eNRTL_activity_coefficients

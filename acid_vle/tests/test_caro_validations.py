@@ -35,8 +35,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if PROJECT_DIR not in sys.path:
-    sys.path.insert(0, PROJECT_DIR)
+THERMO_PY_SRC = os.path.join(PROJECT_DIR, "thermo", "python", "src")
+for _p in (THERMO_PY_SRC, PROJECT_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 MEDIA_DIR = os.path.join(PROJECT_DIR, "media")
 os.makedirs(MEDIA_DIR, exist_ok=True)

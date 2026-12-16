@@ -31,8 +31,10 @@ ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 MEDIA_DIR = os.path.join(ROOT_DIR, 'media')
 os.makedirs(MEDIA_DIR, exist_ok=True)
 
-if ROOT_DIR not in sys.path:
-    sys.path.insert(0, ROOT_DIR)
+THERMO_PY_SRC = os.path.join(ROOT_DIR, 'thermo', 'python', 'src')
+for _p in (THERMO_PY_SRC, ROOT_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from constants import A, B, P, species_H2SO4, species_HF, species_H2O2
 from activity_parameters import params

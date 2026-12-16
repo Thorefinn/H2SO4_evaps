@@ -1,6 +1,21 @@
+import os
+import sys
 import numpy as np
 from scipy.integrate import solve_ivp
+from scipy.linalg import solve_banded
 from scipy.optimize import brentq
+
+_ACID_VLE_DIR = os.path.dirname(os.path.abspath(__file__))
+_THERMO_PY_SRC = os.path.join(_ACID_VLE_DIR, "thermo", "python", "src")
+for _p in (_THERMO_PY_SRC, _ACID_VLE_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+try:
+    from acid_vle.thermo.backend import MODEL_ID_MAP, resolve_backend
+except ImportError:
+    from thermo.backend import MODEL_ID_MAP, resolve_backend
+
 from properties import (
     R,
     get_gas_properties,
@@ -56,6 +71,15 @@ from constants import (
     mol_weight_o2,
 )
 
+# Unified radial discretization for all 1D steady-state wafer hydrodynamics,
+# conjugate silicon wafer conduction, and 1D1D linking-scale simulations.
+# On a 300 mm wafer (R = 150 mm), N = 200 yields dr ~= 0.74 mm (matching the
+# thin-film shallow-water depth scale h ~ 0.3-1.0 mm while resolving hydraulic
+# jumps and Caro reaction zones to < 0.02 C / < 0.1% grid independence).
+# Because the coupled 2N x 2N thermal solver uses an O(N) banded matrix, this
+# constant can be raised directly (e.g. 500 or 1000+) from this single location.
+DEFAULT_N_RADIAL = 200
+
 
 def linking_scale(
     mass_percentage_H2SO4,
@@ -84,6 +108,7 @@ def linking_scale(
     wafer_backside_mode="free_spinning_air",
     wafer_thickness_m=775e-6,
     n2_gap_m=1.0e-3,
+    backend="auto",
 ):
     """
     0D Rotating-Wafer Thin-Film Evaporation Model (Isothermal, Coupled, Adiabatic,
@@ -105,6 +130,9 @@ def linking_scale(
         raise ValueError(
             "thermal_mode must be 'isothermal', 'coupled', 'adiabatic', or 'conjugate_wafer'."
         )
+
+    b_mode, cpp_mod = resolve_backend(backend)
+    mdl_id = MODEL_ID_MAP.get(str(model).strip().upper(), 0)
 
     if include_acid_evaporation is None:
         include_acid_evaporation = (model in ("HF", "H2O2"))
@@ -144,7 +172,7 @@ def linking_scale(
 
     # Check if initial state has positive driving force
     _, y_init, _ = run_vlce_flash_calculation(
-        mass_percentage_H2SO4, T_system, P_system, model=model, interfacial=True
+        mass_percentage_H2SO4, T_system, P_system, model=model, interfacial=True, backend=b_mode
     )
     has_water_driving = gas_bulk_mole_frac_H2O < y_init[1]
     has_acid_driving = include_acid_evaporation and (gas_bulk_mole_frac_acid < y_init[0])
@@ -166,11 +194,19 @@ def linking_scale(
         wt_clamped = float(np.clip(wt_curr, 1e-4, 99.99))
 
         # Solve implicit iso-fugacity VLE at current liquid composition and liquid temperature T_L
-        _, y_interface, density = run_vlce_flash_calculation(
-            wt_clamped, T_L, P_system, model=model, interfacial=True
-        )
-        gas_mole_frac_acid = float(y_interface[0])
-        gas_mole_frac_H2O = float(y_interface[1])
+        if b_mode == "cpp":
+            _, _, gas_mole_frac_acid, gas_mole_frac_H2O, density = cpp_mod.flash_scalar_fast(
+                wt_clamped, T_L, P_system, mdl_id, True
+            )
+            gas_mole_frac_acid = float(gas_mole_frac_acid)
+            gas_mole_frac_H2O = float(gas_mole_frac_H2O)
+            density = float(density)
+        else:
+            _, y_interface, density = run_vlce_flash_calculation(
+                wt_clamped, T_L, P_system, model=model, interfacial=True, backend="python"
+            )
+            gas_mole_frac_acid = float(y_interface[0])
+            gas_mole_frac_H2O = float(y_interface[1])
 
         # Instantaneous liquid mass, volume, and film thickness delta(t)
         curr_mass = n_acid * M_acid + n_h2o * M_H2O
@@ -284,8 +320,14 @@ def linking_scale(
         dn_H2O_dt = -area * phys["mole_flux_H2O"]
         r_dec_mol_s = 0.0
         if include_decomposition and model == "H2O2":
-            k_dec = calculate_h2o2_decomposition_rate(
-                phys["T_L"], wt_percent=phys["wt_clamped"], mode=decomposition_mode
+            k_dec = (
+                cpp_mod.calculate_h2o2_decomposition_rate(
+                    phys["T_L"], phys["wt_clamped"], decomposition_mode
+                )
+                if b_mode == "cpp"
+                else calculate_h2o2_decomposition_rate(
+                    phys["T_L"], wt_percent=phys["wt_clamped"], mode=decomposition_mode
+                )
             )
             r_dec_mol_s = k_dec * max(float(state_vec[0]), 0.0)
             dn_acid_dt -= r_dec_mol_s
@@ -429,7 +471,7 @@ def linking_scale(
         if return_diagnostics:
             phys_i = evaluate_step_physics([n_acid_i, n_h2o_i], T_liq=T_L_i)
             thermo_i = _evaluate_thermo_state(
-                x_acid_i, x_h2o_i, phys_i["y_acid"], phys_i["y_h2o"], T_L_i, P_system, model=model
+                x_acid_i, x_h2o_i, phys_i["y_acid"], phys_i["y_h2o"], T_L_i, P_system, model=model, backend=b_mode
             )
 
             # 1. Actual chamber exhaust wt% (evaporated acid mass rate diluted in chamber purge gas + water vapor)
@@ -459,12 +501,22 @@ def linking_scale(
                 else 0.0
             )
 
-            kappa_i = get_liquid_ionic_conductivity(
-                T_L_i,
-                wt_i,
-                x_speciation=thermo_i["x_speciation"],
-                density_kg_m3=phys_i["density"],
-                model=model,
+            kappa_i = (
+                cpp_mod.get_liquid_ionic_conductivity(
+                    T_L_i,
+                    wt_i,
+                    x_speciation=thermo_i["x_speciation"],
+                    density_kg_m3=phys_i["density"],
+                    model=model,
+                )
+                if b_mode == "cpp"
+                else get_liquid_ionic_conductivity(
+                    T_L_i,
+                    wt_i,
+                    x_speciation=thermo_i["x_speciation"],
+                    density_kg_m3=phys_i["density"],
+                    model=model,
+                )
             )
             k_L_i = liquid_mass_transfer_coefficient(
                 T_L_i, wt_i, rpm, diameter, film_thickness=phys_i["thickness_m"], model=model
@@ -494,6 +546,7 @@ def linking_scale(
             "k_L_m_s": np.array(diag_k_L),
             "liquid_temp_K": np.array(diag_temp_K),
             "wafer_temp_K": np.array(diag_wafer_temp_K),
+            "backend": b_mode,
         }
         return x_liquid_H2O_plot, x_liquid_H2SO4_plot, t_final, mass_percentage_plot, diagnostics
 
@@ -520,6 +573,7 @@ def simulate_caro_droplet_puddle(
     include_evaporation=True,
     trace_metal_ppm=0.0,
     solver_method="BDF",
+    backend="auto",
 ):
     """
     Stationary (`RPM = 0`) Two-Zone Mesoscale Simulator for Dropping 1 Droplet
@@ -548,13 +602,30 @@ def simulate_caro_droplet_puddle(
     if dtype not in ("CARO", "SPM", "H2O2"):
         raise ValueError("droplet_type must be 'CARO' (or 'SPM') or 'H2O2'.")
 
+    b_mode, cpp_mod = resolve_backend(backend)
+    _rho_s = cpp_mod.calculate_h2so4_density if b_mode == "cpp" else calculate_h2so4_density
+    _rho_p = cpp_mod.calculate_h2o2_density if b_mode == "cpp" else calculate_h2o2_density
+    _rho_c = cpp_mod.calculate_caro_density if b_mode == "cpp" else calculate_caro_density
+    _caro_eq = cpp_mod.calculate_caro_equilibrium if b_mode == "cpp" else calculate_caro_equilibrium
+    _he_s = cpp_mod.calculate_h2so4_excess_enthalpy if b_mode == "cpp" else calculate_h2so4_excess_enthalpy
+    _o2_sol = cpp_mod.calculate_o2_solubility_h2so4 if b_mode == "cpp" else calculate_o2_solubility_h2so4
+    _caro_rxn = cpp_mod.calculate_caro_rxn_equi if b_mode == "cpp" else calculate_caro_rxn_equi
+    _caro_kin = cpp_mod.calculate_caro_kinetics_and_radicals if b_mode == "cpp" else calculate_caro_kinetics_and_radicals
+    _liq_diff = cpp_mod.get_liquid_diffusivity if b_mode == "cpp" else get_liquid_diffusivity
+    _liq_k = cpp_mod.get_liquid_thermal_conductivity if b_mode == "cpp" else get_liquid_thermal_conductivity
+    _hvap = cpp_mod.get_latent_heat_vaporization if b_mode == "cpp" else get_latent_heat_vaporization
+    if b_mode == "cpp":
+        _psat_w = cpp_mod.get_psat_water
+    else:
+        from vapour_pressure import get_psat_water as _psat_w
+
     T_sub = float(T_substrate_K) if T_substrate_K is not None else float(T_puddle_init_K)
     P_tot = float(P_system)
     area_puddle = 0.25 * np.pi * (max(float(puddle_diameter_m), 2e-3) ** 2)
 
     # 1. Initialize stationary concentrated H2SO4 puddle inventory [mol]
     V_puddle_m3 = max(float(puddle_volume_mL), 0.05) * 1e-6
-    rho_puddle_0 = calculate_h2so4_density(puddle_wt_h2so4, T_puddle_init_K)
+    rho_puddle_0 = _rho_s(puddle_wt_h2so4, T_puddle_init_K)
     m_puddle_g = V_puddle_m3 * rho_puddle_0 * 1e3
     ws_pud = float(np.clip(puddle_wt_h2so4, 1.0, 99.9)) / 100.0
     n_S_pud_tot = (m_puddle_g * ws_pud) / 98.079
@@ -572,8 +643,8 @@ def simulate_caro_droplet_puddle(
     # 2. Initialize single droplet composition [mol]
     if dtype in ("CARO", "SPM"):
         r_s, r_p = float(droplet_spm_ratio[0]), float(droplet_spm_ratio[1])
-        rho_s_d = calculate_h2so4_density(96.0, T_droplet_init_K)
-        rho_p_d = calculate_h2o2_density(droplet_wt_h2o2, T_droplet_init_K)
+        rho_s_d = _rho_s(96.0, T_droplet_init_K)
+        rho_p_d = _rho_p(droplet_wt_h2o2, T_droplet_init_K)
         v_frac_s = r_s / max(r_s + r_p, 1e-9)
         v_frac_p = r_p / max(r_s + r_p, 1e-9)
         m_s_d_g = (V_drop_m3 * v_frac_s) * rho_s_d * 1e3
@@ -584,7 +655,7 @@ def simulate_caro_droplet_puddle(
         np_d_raw = (m_p_d_g * wp_d) / 34.0147
 
         # Equilibrate Caro's acid droplet at T_droplet_init_K prior to impact
-        _, det_drop = calculate_caro_equilibrium(
+        _, det_drop = _caro_eq(
             ns_d_raw, np_d_raw, nw_d_raw, T_system=T_droplet_init_K, equilibrate_caro=True, return_details=True
         )
         zeta_d0 = det_drop["zeta_caro"]
@@ -593,11 +664,11 @@ def simulate_caro_droplet_puddle(
         n_S_drop = max(ns_d_raw - n_C_drop, 0.0)
         n_W_drop = nw_d_raw + n_C_drop
         x1_drop = ns_d_raw / max(ns_d_raw + nw_d_raw + np_d_raw, 1e-30)
-        H_E_drop = (ns_d_raw + nw_d_raw + np_d_raw) * calculate_h2so4_excess_enthalpy(
+        H_E_drop = (ns_d_raw + nw_d_raw + np_d_raw) * _he_s(
             x1_drop, T_K=T_droplet_init_K, input_is_wt=False
         )["H_E_J_mol"]
     else:
-        rho_p_d = calculate_h2o2_density(droplet_wt_h2o2, T_droplet_init_K)
+        rho_p_d = _rho_p(droplet_wt_h2o2, T_droplet_init_K)
         m_p_d_g = V_drop_m3 * rho_p_d * 1e3
         wp_d = float(np.clip(droplet_wt_h2o2, 1.0, 98.0)) / 100.0
         n_S_drop = 0.0
@@ -615,13 +686,13 @@ def simulate_caro_droplet_puddle(
     n_C_z0 = n_C_drop
     n_W_z0 = n_W_drop + n_W_splash
 
-    zel_pud = calculate_h2so4_excess_enthalpy(puddle_wt_h2so4, T_K=T_puddle_init_K, input_is_wt=True)
+    zel_pud = _he_s(puddle_wt_h2so4, T_K=T_puddle_init_K, input_is_wt=True)
     H_E_splash = (n_S_splash + n_W_splash) * zel_pud["H_E_J_mol"]
 
     n_S_tot_z0 = n_S_z0 + n_C_z0
     n_solv_z0 = n_W_z0 + 0.62 * n_P_z0
     x1_z0 = n_S_tot_z0 / max(n_S_tot_z0 + n_solv_z0, 1e-30)
-    zel_z0 = calculate_h2so4_excess_enthalpy(x1_z0, T_K=T_puddle_init_K, input_is_wt=False)
+    zel_z0 = _he_s(x1_z0, T_K=T_puddle_init_K, input_is_wt=False)
     H_E_z0_after = (n_S_tot_z0 + n_solv_z0) * zel_z0["H_E_J_mol"]
     Q_impact_dil_J = max((H_E_drop + H_E_splash) - H_E_z0_after, 0.0)
 
@@ -635,8 +706,8 @@ def simulate_caro_droplet_puddle(
     cp_z0 = zel_z0["Cp_J_kg_K"]
     T_z0 = float(np.clip(T_mix_sens + Q_impact_dil_J / max((m_drop_kg + m_splash_kg) * cp_z0, 1e-6), 273.15, 510.0))
 
-    V_z0_L = ((m_drop_kg + m_splash_kg) / max(calculate_caro_density(puddle_wt_h2so4, T_z0), 1000.0)) * 1e3
-    c_O2_init = calculate_o2_solubility_h2so4(puddle_wt_h2so4, T_K=T_z0, P_O2_Pa=0.2095 * P_tot)
+    V_z0_L = ((m_drop_kg + m_splash_kg) / max(_rho_c(puddle_wt_h2so4, T_z0), 1000.0)) * 1e3
+    c_O2_init = _o2_sol(puddle_wt_h2so4, T_K=T_z0, P_O2_Pa=0.2095 * P_tot)
     n_O2_aq_0 = c_O2_init * V_z0_L
 
     y_bulk_H2O = water_mole_fraction(T_air_K, RH=RH_air, P_total=P_tot)[0]
@@ -659,7 +730,7 @@ def simulate_caro_droplet_puddle(
         wt_s_z = (n_Sz * 98.079 / m_z_g) * 100.0
         wt_p_z = (n_Pz * 34.0147 / m_z_g) * 100.0
         wt_c_z = (n_Cz * 114.0784 / m_z_g) * 100.0
-        rho_z = calculate_caro_density(wt_s_z, Tz, wt_peroxide=wt_p_z, wt_caro=wt_c_z)
+        rho_z = _rho_c(wt_s_z, Tz, wt_peroxide=wt_p_z, wt_caro=wt_c_z)
         V_z_m3 = m_z_kg / max(rho_z, 800.0)
         V_z_L = max(V_z_m3 * 1e3, 1e-12)
 
@@ -673,11 +744,11 @@ def simulate_caro_droplet_puddle(
         c_W = n_Wz / V_z_L
         c_O2 = n_O2_aq / V_z_L
 
-        k_rxn = calculate_caro_rxn_equi(Tz)
+        k_rxn = _caro_rxn(Tz)
         xs_eq = n_S_equiv / max(n_S_equiv + n_W_equiv, 1e-30)
         K_eq_app = k_rxn["K2_ermakov"] * np.exp(14.8 * xs_eq + 4.5 * (xs_eq ** 2))
 
-        kin = calculate_caro_kinetics_and_radicals(
+        kin = _caro_kin(
             Tz,
             c_H2SO4_M=c_S,
             c_H2O2_M=c_P,
@@ -701,7 +772,7 @@ def simulate_caro_droplet_puddle(
         A_zone_top = min(np.pi * (r_zone ** 2) * 1.35, area_puddle)
         A_zone_lat = 2.0 * np.pi * r_zone * min(h_puddle_m, 2.0 * r_zone)
 
-        c_O2_sat = calculate_o2_solubility_h2so4(wt_backbone, T_K=Tz, P_O2_Pa=P_tot)
+        c_O2_sat = _o2_sol(wt_backbone, T_K=Tz, P_O2_Pa=P_tot)
         supersat_O2 = c_O2 / max(c_O2_sat, 1e-9)
         if c_O2 > c_O2_sat:
             k_nuc = 3.5 * max(supersat_O2 - 1.15, 0.0) ** 1.5 + 0.08
@@ -714,13 +785,13 @@ def simulate_caro_droplet_puddle(
             Tz, wt_backbone, v_gas_O2, film_thickness=h_puddle_m, rho_L=rho_z, model="CARO"
         )
 
-        D_L_z = get_liquid_diffusivity(Tz, wt_backbone, model="H2SO4")
+        D_L_z = _liq_diff(Tz, wt_backbone, model="H2SO4")
         k_entrain = (1.8 * D_L_z / max(r_zone, 5e-4)) * vogt["enhancement_factor"]
         v_entrain_m3_s = k_entrain * A_zone_lat
         m_b_g = n_Sb * 98.079 + n_Wb * 18.01528
         if m_b_g > 1e-9:
             wt_b = (n_Sb * 98.079 / m_b_g) * 100.0
-            rho_b = calculate_h2so4_density(wt_b, Tb)
+            rho_b = _rho_s(wt_b, Tb)
             V_b_m3 = (m_b_g * 1e-3) / max(rho_b, 800.0)
             frac_rate_b = min(v_entrain_m3_s / max(V_b_m3, 1e-12), 2.5)
             dn_S_ent = frac_rate_b * n_Sb
@@ -745,9 +816,8 @@ def simulate_caro_droplet_puddle(
                 rho_z, rpm_fixed, puddle_diameter_m, 1.0, T_fg, P_tot,
                 mode="spinning_wafer", component="Acid", model="H2O2", RH=RH_air, wt_percent=wt_backbone
             )
-            from vapour_pressure import get_psat_water
             a_w_est = float(np.clip((1.0 - xs_eq) * np.exp(-14.5 * (xs_eq ** 1.35)), 1e-7, 1.0))
-            P_w_int = a_w_est * get_psat_water(Tz)
+            P_w_int = a_w_est * _psat_w(Tz)
             KH_p_T = 6.5e3 * np.exp((62000.0 / R) * ((1.0 / Tz) - (1.0 / 298.15)))
             P_p_int = (c_P / max(KH_p_T, 1e-3)) * 101325.0
             P_vap_sum = P_w_int + P_p_int
@@ -774,18 +844,19 @@ def simulate_caro_droplet_puddle(
             dn_water_entrained_mol_s=dn_W_ent,
             dn_h2so4_entrained_mol_s=dn_S_ent,
             wt_entrained_source=wt_b,
+            backend=b_mode,
         )
 
-        k_cond_L = get_liquid_thermal_conductivity(Tz, wt_backbone, model="H2SO4")
+        k_cond_L = _liq_k(Tz, wt_backbone, model="H2SO4")
         h_zone_bulk = (2.0 * k_cond_L / max(r_zone, 5e-4)) * (1.0 + 0.55 * (vogt["enhancement_factor"] - 1.0))
-        cp_b = calculate_h2so4_excess_enthalpy(wt_b, T_K=Tb, input_is_wt=True)["Cp_J_kg_K"]
+        cp_b = _he_s(wt_b, T_K=Tb, input_is_wt=True)["Cp_J_kg_K"]
         q_entrain_sens = ((dn_S_ent * 98.079 + dn_W_ent * 18.01528) * 1e-3) * cp_b * (Tb - Tz)
         q_cond_zb = h_zone_bulk * A_zone_lat * (Tb - Tz)
 
         h_G_top = gas_heat_transfer_coefficient(rpm_fixed, puddle_diameter_m, 0.5 * (Tz + T_air_K), P_Pa=P_tot)
         q_gas_z = h_G_top * A_zone_top * (T_air_K - Tz)
         q_sub_z = float(h_substrate) * A_zone_top * (T_sub - Tz)
-        q_evap_z = N_evap_W * get_latent_heat_vaporization("H2O", Tz) + N_evap_P * get_latent_heat_vaporization("H2O2", Tz)
+        q_evap_z = N_evap_W * _hvap("H2O", Tz) + N_evap_P * _hvap("H2O2", Tz)
 
         dTz_dt = (therm["Q_total_W"] + q_entrain_sens + q_cond_zb + q_gas_z + q_sub_z - q_evap_z) / max(
             m_z_kg * therm["Cp_J_kg_K"], 1e-6
@@ -920,6 +991,7 @@ def simulate_caro_droplet_puddle(
         "V_zone_uL": V_zone_uL_arr,
         "Q_chem_dil_W": Q_chem_W_arr,
         "HSO5_ionic_fraction": HSO5_frac_arr,
+        "backend": b_mode,
     }
 
 
@@ -1432,7 +1504,7 @@ def solve_wafer_1d_hydrodynamics(
     r_inlet_m=None,
     h_inlet_m=None,
     r_grid_m=None,
-    n_radial=120,
+    n_radial=DEFAULT_N_RADIAL,
     rho_L=997.0,
     mu_L=8.9e-4,
     sigma_L=0.07199,
@@ -1591,6 +1663,12 @@ def solve_wafer_1d_hydrodynamics(
     # Fine internal integration grid from r_start to R_disk for accurate shock resolution
     n_ode = max(350, 2 * N)
     r_ode = np.linspace(r_start, R_disk, n_ode)
+    rho_ode = np.interp(r_ode, r_grid, rho_arr)
+    nu_ode = np.interp(r_ode, r_grid, nu_arr)
+    sig_ode = np.interp(r_ode, r_grid, sig_arr)
+    dsig_ode = np.interp(r_ode, r_grid, dsig_arr)
+    Q_ode = np.interp(r_ode, r_grid, Q_r)
+
     h_sup_ode = np.zeros(n_ode, dtype=float)
     v1_sup_ode = np.zeros(n_ode, dtype=float)
     vth_ode = np.zeros(n_ode, dtype=float)
@@ -1605,8 +1683,12 @@ def solve_wafer_1d_hydrodynamics(
     r_dryout = None
 
     for i in range(n_ode):
-        ri = r_ode[i]
-        rho_i, nu_i, sig_i, dsig_i, Qi = _interp_prop(ri)
+        ri = float(r_ode[i])
+        rho_i = float(rho_ode[i])
+        nu_i = float(nu_ode[i])
+        sig_i = float(sig_ode[i])
+        dsig_i = float(dsig_ode[i])
+        Qi = float(Q_ode[i])
         if Qi <= 1.0e-15:
             r_dryout = ri
             h_sup_ode[i:] = 0.0
@@ -1639,8 +1721,8 @@ def solve_wafer_1d_hydrodynamics(
         if i == n_ode - 1:
             break
 
-        dr = r_ode[i + 1] - ri
-        _, _, _, _, Q_next = _interp_prop(r_ode[i + 1])
+        dr = float(r_ode[i + 1]) - ri
+        Q_next = float(Q_ode[i + 1])
         dQ_dr = (Q_next - Qi) / max(dr, 1.0e-12)
 
         tau_air = (0.510 * rho_g * np.sqrt(nu_g) * (omega ** 1.5) * ri) if (include_air_shear and omega > 0.0) else 0.0
@@ -1740,9 +1822,13 @@ def solve_wafer_1d_hydrodynamics(
     for _sub_pass in range(n_sub_passes):
         H_sub_ode[-1] = H_edge
         for i in range(n_ode - 1, 0, -1):
-            ri = r_ode[i]
-            dr = ri - r_ode[i - 1]
-            rho_i, nu_i, sig_i, dsig_i, Qi = _interp_prop(ri)
+            ri = float(r_ode[i])
+            dr = ri - float(r_ode[i - 1])
+            rho_i = float(rho_ode[i])
+            nu_i = float(nu_ode[i])
+            sig_i = float(sig_ode[i])
+            dsig_i = float(dsig_ode[i])
+            Qi = float(Q_ode[i])
             Hi = max(H_sub_ode[i], 1.0e-5)
             if Qi <= 1.0e-15:
                 H_sub_ode[i - 1] = Hi
@@ -1766,15 +1852,16 @@ def solve_wafer_1d_hydrodynamics(
             dH_dr = float(np.clip(rhs_sub / denom_sub, -6.0 * Hi / ri, 6.0 * Hi / ri))
             H_sub_ode[i - 1] = max(Hi - dr * dH_dr, 2.0e-5)
 
-        rho_0s, _, _, _, Q_0s = _interp_prop(r_ode[0])
-        U_0s = Q_0s / max(2.0 * np.pi * r_ode[0] * H_sub_ode[0], 1.0e-15)
+        rho_0s = float(rho_ode[0])
+        Q_0s = float(Q_ode[0])
+        U_0s = Q_0s / max(2.0 * np.pi * float(r_ode[0]) * H_sub_ode[0], 1.0e-15)
         M_sub_ode[0] = rho_0s * IPATOVA_C1 * (U_0s ** 2) * H_sub_ode[0] + 0.5 * rho_0s * g_acc * (H_sub_ode[0] ** 2)
 
         r_jump = None
         jump_idx = None
         if r_dryout is None:
             for i in range(2, n_ode - 1):
-                ri = r_ode[i]
+                ri = float(r_ode[i])
                 hi_s = h_sup_ode[i]
                 Hi_b = H_sub_ode[i]
                 if Hi_b <= 1.12 * hi_s:
@@ -1784,7 +1871,7 @@ def solve_wafer_1d_hydrodynamics(
                 )
                 if not is_upstream_sup:
                     continue
-                _, _, sig_i, _, _ = _interp_prop(ri)
+                sig_i = float(sig_ode[i])
                 # Bush & Aristoff (2003) / Ipatova et al. (2021) Eq. (2.40) azimuthal hoop surface tension
                 cap_shock = sig_i * (Hi_b - hi_s) / max(ri, 2.0e-3)
                 if include_capillary_jump and omega < 6.0:
@@ -1801,9 +1888,10 @@ def solve_wafer_1d_hydrodynamics(
             # Integrate v_1(r) rightward from jump_idx using H_sub_ode (Ipatova Eq. 2.57c: v_1^(2) = v_1^(1))
             v1_sub_ode[: jump_idx + 1] = v1_sup_ode[: jump_idx + 1]
             for j in range(jump_idx, n_ode - 1):
-                rj_loc = r_ode[j]
-                dr_j = r_ode[j + 1] - rj_loc
-                _, nu_j, _, _, Q_j = _interp_prop(rj_loc)
+                rj_loc = float(r_ode[j])
+                dr_j = float(r_ode[j + 1]) - rj_loc
+                nu_j = float(nu_ode[j])
+                Q_j = float(Q_ode[j])
                 Hj = max(H_sub_ode[j], 1.0e-5)
                 Uj = max(Q_j / max(2.0 * np.pi * rj_loc * Hj, 1.0e-15), 1.0e-8)
                 lam_vj = (2.0 / max(rj_loc, 1.0e-5)) + (IPATOVA_C4 / IPATOVA_C3) * nu_j / max(Uj * (Hj ** 2), 1.0e-16)
@@ -2126,73 +2214,77 @@ def _solve_coupled_1d1d_thermal_system(
         )
         h_bot_tot = h_bot_val + h_rad
 
-        A_mat = np.zeros((2 * N, 2 * N), dtype=float)
+        # Interleaved banded 2N x 2N system with unknown ordering [T_L,0, T_w,0, T_L,1, T_w,1, ...].
+        # Every radial neighbor (k-1, k+1) and local liquid-wafer coupling (T_L,k <-> T_w,k)
+        # lies strictly within bandwidth l = u = 2, giving exact O(N) time and O(N) memory.
+        ab = np.zeros((5, 2 * N), dtype=float)
         b_vec = np.zeros(2 * N, dtype=float)
 
         A_wet = ring_areas * f_wet
         A_dry = ring_areas * (1.0 - f_wet)
 
         for k in range(N):
+            rl = 2 * k
+            rw = 2 * k + 1
             m_in = m_dot_faces[k]
             m_out = m_dot_faces[k + 1]
             if f_wet[k] <= 1.0e-6 or (m_in <= 1.0e-14 and m_out <= 1.0e-14):
                 # Dry cell: pin dummy liquid temperature to wafer temperature
-                A_mat[k, k] = 1.0
-                A_mat[k, N + k] = -1.0
-                b_vec[k] = 0.0
+                ab[2, rl] = 1.0
+                ab[1, rw] = -1.0  # A[rl, rw] -> ab[2 + rl - rw, rw] = ab[1, rw]
+                b_vec[rl] = 0.0
             else:
                 cp_k = cp_L_arr[k]
                 c_trans_L = (A_wet[k] * h_film[k] * rho_L_arr[k] * cp_k / float(dt_s)) if is_trans else 0.0
                 # Conservatively written enthalpy difference m_in * cp_k * (T_L,k - T_L,k-1) + ...
                 # Using m_in * cp_k on (T_L,k - T_L,k-1) guarantees exact constant-T preservation when evap=0!
                 adv_k = max(m_in, 1.0e-14) * cp_k
-                A_mat[k, k] += adv_k + c_trans_L + A_wet[k] * (h_G_wet_arr[k] + h_Lw_arr[k])
-                A_mat[k, N + k] -= A_wet[k] * h_Lw_arr[k]
-                b_vec[k] += (
+                ab[2, rl] += adv_k + c_trans_L + A_wet[k] * (h_G_wet_arr[k] + h_Lw_arr[k])
+                ab[1, rw] -= A_wet[k] * h_Lw_arr[k]  # A[rl, rw]
+                b_vec[rl] += (
                     q_source_liq_W[k]
                     + A_wet[k] * h_G_wet_arr[k] * float(T_air_top_K)
                     + (c_trans_L * float(T_L_prev[k]) if is_trans else 0.0)
                 )
                 if k == 0:
-                    b_vec[k] += adv_k * float(T_inlet_K)
+                    b_vec[rl] += adv_k * float(T_inlet_K)
                 else:
-                    A_mat[k, k - 1] -= adv_k
+                    ab[4, rl - 2] -= adv_k  # A[rl, rl-2] -> ab[2 + 2, rl-2]
 
                 if k > 0:
-                    A_mat[k, k] += G_L_int[k - 1]
-                    A_mat[k, k - 1] -= G_L_int[k - 1]
+                    ab[2, rl] += G_L_int[k - 1]
+                    ab[4, rl - 2] -= G_L_int[k - 1]
                 if k < N - 1:
-                    A_mat[k, k] += G_L_int[k]
-                    A_mat[k, k + 1] -= G_L_int[k]
+                    ab[2, rl] += G_L_int[k]
+                    ab[0, rl + 2] -= G_L_int[k]  # A[rl, rl+2] -> ab[2 - 2, rl+2]
 
-            # Wafer radial energy balance row (N + k)
-            rw = N + k
+            # Wafer radial energy balance row (rw = 2*k + 1)
             c_trans_W = (ring_areas[k] * rho_si * cp_si[k] * float(wafer_thickness_m) / float(dt_s)) if is_trans else 0.0
-            A_mat[rw, rw] += (
+            ab[2, rw] += (
                 c_trans_W
                 + A_wet[k] * h_Lw_arr[k]
                 + A_dry[k] * h_G_dry_arr[k]
                 + ring_areas[k] * h_bot_tot[k]
             )
-            A_mat[rw, k] -= A_wet[k] * h_Lw_arr[k]
+            ab[3, rl] -= A_wet[k] * h_Lw_arr[k]  # A[rw, rl] -> ab[2 + 1, rl]
             b_vec[rw] += (
                 A_dry[k] * h_G_dry_arr[k] * float(T_air_top_K)
                 + ring_areas[k] * (h_bot_tot[k] * float(T_amb_bot_K) + q_ext[k])
                 + (c_trans_W * float(T_w_prev[k]) if is_trans else 0.0)
             )
             if k > 0:
-                A_mat[rw, rw] += G_Si_int[k - 1]
-                A_mat[rw, rw - 1] -= G_Si_int[k - 1]
+                ab[2, rw] += G_Si_int[k - 1]
+                ab[4, rw - 2] -= G_Si_int[k - 1]  # A[rw, rw-2]
             if k < N - 1:
-                A_mat[rw, rw] += G_Si_int[k]
-                A_mat[rw, rw + 1] -= G_Si_int[k]
+                ab[2, rw] += G_Si_int[k]
+                ab[0, rw + 2] -= G_Si_int[k]  # A[rw, rw+2]
             else:
-                A_mat[rw, rw] += G_Si_rim
+                ab[2, rw] += G_Si_rim
                 b_vec[rw] += G_Si_rim * float(T_amb_bot_K)
 
-        sol_2n = np.linalg.solve(A_mat, b_vec)
-        T_L_sol = np.clip(sol_2n[:N], 245.0, 680.0)
-        T_w_sol = np.clip(sol_2n[N:], 245.0, 680.0)
+        sol_2n = solve_banded((2, 2), ab, b_vec, overwrite_ab=True, overwrite_b=True)
+        T_L_sol = np.clip(sol_2n[0::2], 245.0, 680.0)
+        T_w_sol = np.clip(sol_2n[1::2], 245.0, 680.0)
         if float(np.max(np.abs(T_w_sol - T_w_iter))) < 1.0e-5:
             break
         T_w_iter = T_w_sol.copy()
@@ -2226,7 +2318,7 @@ def solve_wafer_1d1d_linking_scale(
     nozzle_diameter_m=0.004,
     r_inlet_m=None,
     h_inlet_m=None,
-    n_radial=60,
+    n_radial=DEFAULT_N_RADIAL,
     T_air_K=298.15,
     RH_air=0.01,
     T_amb_bot_K=None,
@@ -2251,6 +2343,7 @@ def solve_wafer_1d1d_linking_scale(
     relax=0.60,
     transient_end_s=None,
     transient_dt_s=1.0,
+    backend="auto",
 ):
     """
     Axisymmetric 1D-Liquid + 1D-Wafer (`1D1D`) Linking-Scale Solver for Top-Jet
@@ -2278,6 +2371,12 @@ def solve_wafer_1d1d_linking_scale(
     if mdl not in ("H2SO4", "HF", "H2O2", "CARO"):
         raise ValueError(f"Unsupported model '{model}'. Choose from 'H2SO4', 'HF', 'H2O2', 'CARO'.")
 
+    b_mode, cpp_mod = resolve_backend(backend)
+    _hvap_fn = cpp_mod.get_latent_heat_vaporization if b_mode == "cpp" else get_latent_heat_vaporization
+    _caro_rxn_fn = cpp_mod.calculate_caro_rxn_equi if b_mode == "cpp" else calculate_caro_rxn_equi
+    _caro_kin_fn = cpp_mod.calculate_caro_kinetics_and_radicals if b_mode == "cpp" else calculate_caro_kinetics_and_radicals
+    _h2o2_dec_fn = cpp_mod.calculate_h2o2_decomposition_rate if b_mode == "cpp" else calculate_h2o2_decomposition_rate
+
     if include_acid_evaporation is None:
         include_acid_evaporation = mdl in ("HF", "H2O2", "CARO")
 
@@ -2296,8 +2395,8 @@ def solve_wafer_1d1d_linking_scale(
         M_P = mol_weight_h2o2
         M_C = mol_weight_h2so5
         v_s_rat, v_p_rat = float(spm_vol_ratio[0]), float(spm_vol_ratio[1])
-        rho_s_in = calculate_h2so4_density(wt_inlet, T_inlet_K)
-        rho_p_in = calculate_h2o2_density(wt_h2o2_feed, T_inlet_K)
+        rho_s_in = (cpp_mod.calculate_h2so4_density if b_mode == "cpp" else calculate_h2so4_density)(wt_inlet, T_inlet_K)
+        rho_p_in = (cpp_mod.calculate_h2o2_density if b_mode == "cpp" else calculate_h2o2_density)(wt_h2o2_feed, T_inlet_K)
         Q_s_in = float(Q_in_m3_s) * (v_s_rat / max(v_s_rat + v_p_rat, 1.0e-12))
         Q_p_in = float(Q_in_m3_s) * (v_p_rat / max(v_s_rat + v_p_rat, 1.0e-12))
         m_dot_s_stream = Q_s_in * rho_s_in
@@ -2312,7 +2411,8 @@ def solve_wafer_1d1d_linking_scale(
 
         if str(caro_feed_mode).lower() == "premixed":
             # Pre-equilibrated Caro feed entering at T_inlet_K
-            _, det_in = calculate_caro_equilibrium(
+            _caro_eq_in = cpp_mod.calculate_caro_equilibrium if b_mode == "cpp" else calculate_caro_equilibrium
+            _, det_in = _caro_eq_in(
                 n_dot_S0, n_dot_P0, n_dot_W0, T_system=T_inlet_K, equilibrate_caro=True, return_details=True
             )
             zeta_in = det_in["zeta_caro"]
@@ -2334,6 +2434,7 @@ def solve_wafer_1d1d_linking_scale(
                 T_init_K=T_inlet_K,
                 include_caro_equilibrium=False,
                 decomposition_fraction=0.0,
+                backend=b_mode,
             )
             # Instantaneous protonation/hydration heat elevates feed impingement temperature while
             # finite-rate H2SO5 formation & radical kinetics evolve radially across r!
@@ -2350,11 +2451,11 @@ def solve_wafer_1d1d_linking_scale(
         M_A = comp_data[mdl]["mol_weight"]
         w_in = float(np.clip(wt_inlet, 1.0e-4, 99.95)) / 100.0
         if mdl == "HF":
-            rho_in0 = calculate_hf_density(wt_inlet, T_inlet_K)
+            rho_in0 = (cpp_mod.calculate_hf_density if b_mode == "cpp" else calculate_hf_density)(wt_inlet, T_inlet_K)
         elif mdl == "H2O2":
-            rho_in0 = calculate_h2o2_density(wt_inlet, T_inlet_K)
+            rho_in0 = (cpp_mod.calculate_h2o2_density if b_mode == "cpp" else calculate_h2o2_density)(wt_inlet, T_inlet_K)
         else:
-            rho_in0 = calculate_h2so4_density(wt_inlet, T_inlet_K)
+            rho_in0 = (cpp_mod.calculate_h2so4_density if b_mode == "cpp" else calculate_h2so4_density)(wt_inlet, T_inlet_K)
         m_dot_in_tot = max(float(Q_in_m3_s) * rho_in0, 1.0e-15)
         Y_in = np.array([w_in / M_A, (1.0 - w_in) / M_W], dtype=float)
         T_feed_eff_K = float(T_inlet_K)
@@ -2369,6 +2470,23 @@ def solve_wafer_1d1d_linking_scale(
     m_dot_faces = np.full(N + 1, m_dot_in_tot, dtype=float)
 
     def _eval_local_props(Y_mat, T_arr):
+        if b_mode == "cpp":
+            T_c = np.ascontiguousarray(T_arr, dtype=float)
+            if mdl == "CARO":
+                return cpp_mod.batch_evaluate_caro_wafer_props(
+                    np.maximum(np.ascontiguousarray(Y_mat[0, :], dtype=float), 0.0),
+                    np.maximum(np.ascontiguousarray(Y_mat[1, :], dtype=float), 0.0),
+                    np.maximum(np.ascontiguousarray(Y_mat[2, :], dtype=float), 0.0),
+                    np.maximum(np.ascontiguousarray(Y_mat[3, :], dtype=float), 0.0),
+                    T_c,
+                )
+            return cpp_mod.batch_evaluate_binary_wafer_props(
+                np.maximum(np.ascontiguousarray(Y_mat[0, :], dtype=float), 0.0),
+                np.maximum(np.ascontiguousarray(Y_mat[1, :], dtype=float), 1.0e-15),
+                T_c,
+                mdl,
+            )
+
         rho_a = np.empty(N, dtype=float)
         mu_a = np.empty(N, dtype=float)
         sig_a = np.empty(N, dtype=float)
@@ -2422,24 +2540,6 @@ def solve_wafer_1d1d_linking_scale(
                 kL_a[k] = get_liquid_thermal_conductivity(Tk, wk_pct, model=mdl)
 
         return rho_a, mu_a, sig_a, cp_a, kL_a, wt_a, wt_p_a, wt_c_a
-
-    _vle_cache = {}
-
-    def _cached_binary_vle(wt_val, T_val):
-        key = (round(float(wt_val), 3), round(float(T_val), 2))
-        if key not in _vle_cache:
-            _, y_int, _ = run_vlce_flash_calculation(key[0], key[1], P_system, model=mdl, interfacial=True)
-            _vle_cache[key] = (float(y_int[0]), float(y_int[1]))
-        return _vle_cache[key]
-
-    def _cached_caro_vle(ys_v, yp_v, yc_v, yw_v, T_val):
-        key = (round(float(ys_v), 4), round(float(yp_v), 4), round(float(yc_v), 4), round(float(yw_v), 4), round(float(T_val), 2))
-        if key not in _vle_cache:
-            _vle_cache[key] = evaluate_caro_vle_state(
-                max(ys_v, 1.0e-14), max(yp_v, 0.0), yw_v, n_H2SO5=yc_v,
-                T_system=T_val, P_system=P_system, equilibrate_caro=False,
-            )
-        return _vle_cache[key]
 
     def _single_coupled_sweep(Y_curr, T_L_curr, T_w_curr, m_faces_curr, T_L_prev=None, T_w_prev=None, dt_step=None):
         rho_a, mu_a, sig_a, cp_a, kL_a, wt_a, wt_p_a, wt_c_a = _eval_local_props(Y_curr, T_L_curr)
@@ -2500,9 +2600,59 @@ def solve_wafer_1d1d_linking_scale(
         c_SO4_rad_M = np.zeros(N, dtype=float)
         c_1O2_M = np.zeros(N, dtype=float)
 
-        for k in range(N):
-            if f_wet[k] <= 1.0e-6 or h_film[k] <= 1.0e-8:
-                continue
+        wet_idx = np.flatnonzero((f_wet > 1.0e-6) & (h_film > 1.0e-8))
+        if len(wet_idx) > 0:
+            if b_mode == "cpp":
+                T_wet = np.ascontiguousarray(T_L_curr[wet_idx], dtype=float)
+                if mdl == "CARO":
+                    yw_b, yp_b, ya_b, _, _, _ = cpp_mod.batch_evaluate_caro_interfacial_vle(
+                        np.maximum(np.ascontiguousarray(Y_curr[0, wet_idx], dtype=float), 1.0e-14),
+                        np.maximum(np.ascontiguousarray(Y_curr[1, wet_idx], dtype=float), 0.0),
+                        np.maximum(np.ascontiguousarray(Y_curr[2, wet_idx], dtype=float), 0.0),
+                        np.maximum(np.ascontiguousarray(Y_curr[3, wet_idx], dtype=float), 1.0e-12),
+                        T_wet,
+                        P_system,
+                        False,
+                    )
+                    y_int_H2O[wet_idx] = yw_b
+                    y_int_H2O2[wet_idx] = yp_b
+                    y_int_acid[wet_idx] = ya_b
+                else:
+                    _, _, ya_b, yw_b, _ = cpp_mod.batch_run_vlce_flash(
+                        np.ascontiguousarray(wt_a[wet_idx], dtype=float),
+                        T_wet,
+                        P_system,
+                        mdl,
+                        True,
+                    )
+                    y_int_acid[wet_idx] = ya_b
+                    y_int_H2O[wet_idx] = yw_b
+            else:
+                for kw in wet_idx:
+                    Tk_w = float(T_L_curr[kw])
+                    if mdl == "CARO":
+                        st_c = evaluate_caro_vle_state(
+                            max(float(Y_curr[0, kw]), 1.0e-14),
+                            max(float(Y_curr[1, kw]), 0.0),
+                            max(float(Y_curr[3, kw]), 1.0e-12),
+                            n_H2SO5=max(float(Y_curr[2, kw]), 0.0),
+                            T_system=Tk_w,
+                            P_system=P_system,
+                            equilibrate_caro=False,
+                            include_full_details=False,
+                            backend="python",
+                        )
+                        y_int_H2O[kw] = st_c["y_H2O_interface"]
+                        y_int_H2O2[kw] = st_c["y_H2O2_interface"]
+                        y_int_acid[kw] = st_c["y_acid_interface"]
+                    else:
+                        _, y_int_w, _ = run_vlce_flash_calculation(
+                            float(wt_a[kw]), Tk_w, P_system, model=mdl, interfacial=True, backend="python"
+                        )
+                        y_int_acid[kw] = float(y_int_w[0])
+                        y_int_H2O[kw] = float(y_int_w[1])
+
+        for k in wet_idx:
             Tk = float(T_L_curr[k])
             T_fg = 0.5 * (Tk + float(T_air_K))
             c_G = P_system / (R * T_fg)
@@ -2511,11 +2661,9 @@ def solve_wafer_1d1d_linking_scale(
             if mdl == "CARO":
                 ys, yp, yc, yw = [max(float(Y_curr[j, k]), 0.0) for j in range(4)]
                 yw = max(yw, 1.0e-12)
-                st_c = _cached_caro_vle(ys, yp, yc, yw, Tk)
-                yh_i = st_c["y_H2O_interface"]
-                yp_i = st_c["y_H2O2_interface"]
-                ya_i = st_c["y_acid_interface"]
-                y_int_H2O[k], y_int_H2O2[k], y_int_acid[k] = yh_i, yp_i, ya_i
+                yh_i = float(y_int_H2O[k])
+                yp_i = float(y_int_H2O2[k])
+                ya_i = float(y_int_acid[k])
 
                 n_tot_spec = max(ys + yp + yc + yw, 1.0e-12)
                 c_L_tot = rho_a[k] * n_tot_spec
@@ -2568,8 +2716,8 @@ def solve_wafer_1d1d_linking_scale(
                 ns_eq = ys + yc
                 nw_eq = max(yw - yc + yp, 1.0e-12)
                 xs_eq = ns_eq / max(ns_eq + nw_eq, 1.0e-15)
-                K_eq_app = calculate_caro_rxn_equi(Tk)["K2_ermakov"] * np.exp(14.8 * xs_eq + 4.5 * (xs_eq ** 2))
-                kin = calculate_caro_kinetics_and_radicals(
+                K_eq_app = _caro_rxn_fn(Tk)["K2_ermakov"] * np.exp(14.8 * xs_eq + 4.5 * (xs_eq ** 2))
+                kin = _caro_kin_fn(
                     Tk,
                     c_H2SO4_M=c_S_k,
                     c_H2O2_M=yp * rho_L_kg_L,
@@ -2607,8 +2755,8 @@ def solve_wafer_1d1d_linking_scale(
                 xa = ya / n_tot_spec
                 xw = yw / n_tot_spec
 
-                ya_i, yh_i = _cached_binary_vle(wt_a[k], Tk)
-                y_int_acid[k], y_int_H2O[k] = ya_i, yh_i
+                ya_i = float(y_int_acid[k])
+                yh_i = float(y_int_H2O[k])
 
                 c_L_tot = rho_a[k] * n_tot_spec
                 part_w = (yh_i / max(xw, 1.0e-12)) * (c_G / max(c_L_tot, 1.0))
@@ -2640,7 +2788,7 @@ def solve_wafer_1d1d_linking_scale(
                 evap_mass_flux[k] = Nw_flux * M_W + Na_flux * M_A
 
                 if include_decomposition and mdl == "H2O2":
-                    k_dec = calculate_h2o2_decomposition_rate(Tk, wt_percent=wt_a[k], mode=decomposition_mode)
+                    k_dec = _h2o2_dec_fn(Tk, wt_percent=wt_a[k], mode=decomposition_mode)
                     k_rxn_eff_s[k] = k_dec
                     m_ring_kg = A_wet[k] * h_film[k] * rho_a[k]
                     rxn_src[0, k] = k_dec * m_ring_kg  # Implicit first-order sink conductance [kg/s]
@@ -2754,11 +2902,12 @@ def solve_wafer_1d1d_linking_scale(
                     r_dec_H2O2_mol_s=float(R_P_irrev[k]),
                     r_hom_Caro_mol_s=float(R_C_irrev[k]),
                     r_cross_mol_s=0.0,
+                    backend=b_mode,
                 )
                 q_evap_k = (
-                    evap_H2O_mol_s[k] * get_latent_heat_vaporization("H2O", Tk)
-                    + evap_H2O2_mol_s[k] * get_latent_heat_vaporization("H2O2", Tk)
-                    + evap_acid_mol_s[k] * get_latent_heat_vaporization("H2SO4", Tk)
+                    evap_H2O_mol_s[k] * _hvap_fn("H2O", Tk)
+                    + evap_H2O2_mol_s[k] * _hvap_fn("H2O2", Tk)
+                    + evap_acid_mol_s[k] * _hvap_fn("H2SO4", Tk)
                 )
                 q_source_liq_W[k] = th_caro["Q_total_W"] - q_evap_k
                 c_H2O2_M[k] = Y_new[1, k] * rho_a[k] * 1.0e-3
@@ -2788,8 +2937,8 @@ def solve_wafer_1d1d_linking_scale(
                     continue
                 Tk = float(T_L_curr[k])
                 q_evap_k = (
-                    evap_H2O_mol_s[k] * get_latent_heat_vaporization("H2O", Tk)
-                    + evap_acid_mol_s[k] * get_latent_heat_vaporization(mdl, Tk)
+                    evap_H2O_mol_s[k] * _hvap_fn("H2O", Tk)
+                    + evap_acid_mol_s[k] * _hvap_fn(mdl, Tk)
                 )
                 q_source_liq_W[k] = float(R_dec_vec[k]) * 98070.0 - q_evap_k
 
@@ -2939,6 +3088,7 @@ def solve_wafer_1d1d_linking_scale(
 
     return {
         "model": mdl,
+        "backend": b_mode,
         "rpm": float(rpm),
         "surface_state": surface_state,
         "prewetted": bool(prewetted),
